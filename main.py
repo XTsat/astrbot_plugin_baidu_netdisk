@@ -45,7 +45,7 @@ except ImportError:  # 兼容旧版 AstrBot
     "astrbot_plugin_baidu_netdisk",
     "XTsat",
     "百度网盘分享文件自动下载发送",
-    "2.1.2",
+    "2.1.3",
     "https://github.com/XTsat/astrbot_plugin_baidu_netdisk",
 )
 class BaiduNetdiskPlugin(Star):
@@ -58,11 +58,12 @@ class BaiduNetdiskPlugin(Star):
         # 旧版扁平配置搬进分组结构：不搬的话 WebUI 分组控件显示默认值，
         # 用户改任一项保存就会把原有配置整片覆盖。失败不影响启动（读取层仍有扁平回退）
         try:
-            if migrate_flat_config(self.config):
+            migrated = migrate_flat_config(self.config)
+            if migrated:
                 save = getattr(self.config, "save_config", None)
                 if callable(save):
                     save()
-                logger.info("[baidu_netdisk] 已将旧版扁平配置迁移到分组结构")
+                logger.info(f"[baidu_netdisk] 已将旧版扁平配置迁移到分组结构：{', '.join(migrated)}")
         except Exception as e:
             logger.warning(f"[baidu_netdisk] ⚠️ 配置迁移失败（{e}），继续按兼容模式读取")
 
