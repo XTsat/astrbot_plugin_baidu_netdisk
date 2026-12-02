@@ -16,10 +16,10 @@
 
 ## 插件骨架
 
-最小骨架见 `scaffold/main.py.template`（复制即用）。要点：
+最小骨架见本项目 [`../main.py`](../main.py) 的 `BaiduNetdiskPlugin`。要点：
 
 - 入口是 `Star` 子类，用 `@register(PLUGIN_NAME, 作者, 描述, 版本)` 注册；`__init__` 收 `Context` 与 `AstrBotConfig`。
-- 命令用 `@filter.command_group` / `@xxx_group.command` 注册；管理类命令加 `@filter.permission_type(filter.PermissionType.ADMIN)`。
+- 命令用 `@filter.command`（本项目为单入口 + 参数分派）或 `@filter.command_group` / `@xxx_group.command`（新增独立指令时）注册；管理类命令加 `@filter.permission_type(filter.PermissionType.ADMIN)`。
 - `@register` 的版本参数**不是版本源**——插件版本以 `metadata.yaml` 的 `version` 为准（见 [`changelog.md`](changelog.md)）。
 
 ## 命名约定
@@ -27,15 +27,15 @@
 | 元素 | 约定 |
 |------|------|
 | 模块级常量 | `UPPER_SNAKE`（`DEFAULT_TIMEOUT`、`MAX_CONCURRENCY`） |
-| 私有方法 | `_` 前缀 + `snake_case`（`_rebuild_media_component`） |
+| 私有方法 | `_` 前缀 + `snake_case`（`_config_int`、`_next_progress`） |
 | Web API 方法 | `api_` 前缀 |
-| 命令方法 | `cmd_` 前缀 |
-| 类名 | `PascalCase`（`MsgForward`、`ModelStatusPlugin`） |
+| 命令方法 | `on_` 前缀（本项目现有 `on_pan`；装饰器注册的方法名不参与 AstrBot 路由，保持与既有代码一致即可） |
+| 类名 | `PascalCase`（`BaiduNetdiskPlugin`、`_DownloadGuard`） |
 | 文件名 | `snake_case`（`main.py`、`_conf_schema.json`） |
 
 ## 类型与语法
 
-- Python 3.12+ 现代联合类型写法（`dict \| None`、`list[dict]`、`tuple[str, str]`）
+- Python 3.10+ 现代联合类型写法（`dict \| None`、`list[dict]`、`tuple[str, str]`）
 - 函数签名**必须完整类型注解**（参数 + 返回类型）；用 `yield` 返回结果的命令/事件处理方法标注为 `AsyncGenerator[MessageEventResult, None]`
 - 禁止 `Any` 作为类型注解（除非调用方签名强制要求）
 - 禁止 `# type: ignore`（无理由的类型作弊）
@@ -83,18 +83,20 @@
 
 ## 指令注册
 
-```python
-@filter.command_group("pfx")           # 指令前缀 /pfx
-def pfx_group(self) -> None:
-    pass
+本插件用**单入口 + 参数首词分派**（不是 `command_group`）：`/pan login|down|download|look|pcs|help` 由 `parts[0]` 分流，管理类子命令在分支内校验权限。
 
-@pfx_group.command("sub")              # 子命令 /pfx sub
-@filter.permission_type(filter.PermissionType.ADMIN)
-async def cmd_sub(
-    self, event: AstrMessageEvent
+```python
+@filter.command("pan", "下载百度网盘分享文件")
+async def on_pan(
+    self, event: AstrMessageEvent, args: GreedyStr
 ) -> AsyncGenerator[MessageEventResult, None]:
-    yield event.plain_result("结果")
+    parts = [p for p in str(args).split() if p]
+    if not parts or parts[0] == "help":
+        yield event.plain_result("帮助信息")
+        return
 ```
+
+若后续新增独立指令，再按 `@filter.command_group` + `@xxx_group.command` 注册。
 
 ## 事件监听
 
@@ -111,18 +113,19 @@ async def on_message(
 
 | 命令 | 权限 | 说明 |
 |------|------|------|
-| `/pfx help` | 全部 | 显示帮助 |
-| `/pfx sub` | 管理员 | 子功能说明 |
-| `/pfx sub <参数>` | 管理员 | 带参说明 |
+| `/pan help` | 全部 | 显示帮助 |
+| `/pan <链接> [提取码]` | 全部 | 查看分享目录树 |
+| `/pan down <序号或路径>` | 全部 | 下载文件夹或单个文件 |
+| `/pan login` | 管理员 | 登录/退出 |
 
 ## 配置读取模式
 
 ```python
-DEFAULT_SETTINGS = {
-    "timeout": 30,
-    "max_retries": 3,
-}
+from .utils.config import cfg_get
 
-# 合并：只保留已知字段，丢弃未知字段
-settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}
+# 本项目配置按 object 分组存放；cfg_get 先读分组、再回退旧版扁平 key，
+# 直接用 self.config.get(key) 读不到分组内的值（会静默拿到 None）
+timeout = cfg_get(self.config, "timeout_seconds", -1)
 ```
+
+> 本项目不允许绕过 `cfg_get` 直接 `self.config.get("<配置项>")`——分组 schema 上线后扁平 key 只存在于旧配置文件，直读会造成「配置改了不生效」。

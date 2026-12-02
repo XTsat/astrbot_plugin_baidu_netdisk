@@ -86,12 +86,15 @@
 
 ### 输出
 
-<details>
-<summary>输出与进度（5 项）</summary>
-
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | 发送模式（`send_mode`） | string | onebot | onebot：napcat/SnowLuma；official：QQ 官方；other：其他平台 |
+
+<details>
+<summary>打包、发送与进度（4 项）</summary>
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
 | 文件夹打包发送上限（MB）（`zip_max_size`） | int | 10240 | 文件夹打包 zip 的大小上限（MB），0=不限制；超过则不打包，返回本地路径+文件清单 |
 | 文件夹逐个发送的文件数阈值（`send_files_threshold`） | int | 3 | 文件夹内文件数 ≤ 此值时逐个发送（更易命中秒传）；超过则打包 zip；0=总是打包 |
 | 下载时显示进度和速度（`progress_enabled`） | bool | false | 开启后下载时定期报告进度和速度 |

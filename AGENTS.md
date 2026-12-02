@@ -48,7 +48,7 @@ Python **3.10+**（本项目实际运行下限；模板通用口径为 3.12+，�
 
 - `metadata.yaml` 的字段、`category` 市场分类、改动后的同步动作：见 [`docs/metadata.md`](docs/metadata.md)。
 - `_conf_schema.json` 的字段格式、分组与折叠、默认值：见 [`docs/config.md`](docs/config.md)。
-- **schema 是扁平字典**：顶层 key 即配置项 key，禁止 `fields`/`schemaVersion` 之类自造外壳——套错外壳 = 一个配置项都不生成，也不报错。
+- **schema 顶层就是「key → 节点」**：顶层 key 要么是配置项本身（扁平），要么是分组的 `object` 节点（本项目为分组结构，见 [`docs/config.md`](docs/config.md)）；禁止 `fields`/`schemaVersion` 之类自造外壳——套错外壳 = 一个配置项都不生成，也不报错。
 - **用户数据只能落插件数据目录** `astrbot/data/plugin_data/<插件名>/`（`StarTools.get_data_dir()`）；**禁止写进插件自身目录**——更新/重装会覆盖插件目录，数据直接丢。
 - 新增或修改配置项必须**三处同步**：`_conf_schema.json` + 代码读取 + README 配置表。
 - 依赖新版才有的字段或能力时，必须在 `metadata.yaml` 的 `astrbot_version` 写下限——旧版对未知字段**静默忽略**，填了不生效且不报错。
@@ -57,7 +57,7 @@ Python **3.10+**（本项目实际运行下限；模板通用口径为 3.12+，�
 
 指令组 / 子命令 / 事件监听的注册示例、README 命令表格式：见 [`docs/code.md`](docs/code.md)。硬约束：**管理类命令必须加** `@filter.permission_type(filter.PermissionType.ADMIN)`。
 
-本项目为单入口指令 `/pan`，子命令由参数首词分派（`login` / `down` / `look` / `pcs` / `help`）；命令表见 [`README.md`](README.md)。
+本项目为单入口指令 `/pan`，子命令由参数首词分派（`login` / `down` / `download` / `look` / `pcs` / `help`）；命令表见 [`README.md`](README.md)。
 
 ## 7. 文档维护规范（强制）
 

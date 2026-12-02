@@ -11,7 +11,7 @@
 - [ ] 注释：只写 non-obvious reason，无残留中间状态、无被注释掉的旧代码（见 [`code.md`](code.md)）
 - [ ] 日志：来源只有 `astrbot.api` 的 logger（无 `import logging` / `logging.getLogger` / 第三方日志库），带 `[baidu_netdisk]` 前缀，异常分类记录，无空 catch
 - [ ] README：涉及用户可见变更时已同步，且面向用户书写
-- [ ] 配置：新增配置项已按扁平 `{key: {...}}` 写进 `_conf_schema.json` 并同步代码读写
+- [ ] 配置：新增配置项已写进 `_conf_schema.json` 对应分组、代码经 `cfg_get()` 读取、README 配置表已同步（三处一致）
 - [ ] 持久化：用户数据写在插件数据目录（`StarTools.get_data_dir()`），没有写进插件自身目录（更新/重装会覆盖）
 - [ ] 本地测试：`cd .. && python -c "import astrbot_plugin_baidu_netdisk.main"` 无报错（本项目用相对 import，不能用 `import main`；或 ruff 格式通过）；有测试则测试通过
 

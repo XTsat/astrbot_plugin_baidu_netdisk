@@ -6,7 +6,7 @@
 ---
 
 - 新增配置项 → 先在 `_conf_schema.json` 补 schema，再在代码中实现读写；schema 里有的项必须在 README 配置表中出现（漏写 = 文档不全）
-- **格式是扁平字典**：顶层 key 就是配置项 key，值是该配置项的 schema 节点（见下方示例）。**没有 `fields` 数组、没有 `schemaVersion` 之类的自造外壳**——AstrBot 直接把整个 JSON 当「key → 节点」解析，套错外壳等于没有配置项
+- **格式是「顶层 key → 节点」**：顶层 key 要么直接是配置项 key（平铺），要么是分组的 `object` 节点（组内 `items` 再放各项，见下方「分组与折叠」与本项目现状）。**没有 `fields` 数组、没有 `schemaVersion` 之类的自造外壳**——AstrBot 直接把整个 JSON 当「key → 节点」解析，套错外壳等于没有配置项
 - 常用节点字段：`type`（必填，`string`/`text`/`int`/`float`/`bool`/`object`/`list`/`dict`/`template_list`）、`description`（WebUI 显示的配置名）、`hint`（右侧问号里的补充说明）、`default`、`options`+`labels`+`subtitles`（下拉选项）、`slider`（`{"min","max","step"}`，仅 int/float）、`secret`（密钥类字符串遮罩显示）、`invisible`、`items`（`object`/`dict` 的子 schema）、`_special`（用户/会话选择器等）
 - 配置分组用 `object` 嵌套表达（子 schema 放 `items`），WebUI 会按层级展示；**不要在 schema 里发明分组字段**。什么时候分组、怎么折叠见下方「分组与折叠」
 - 配置项在文档（README 配置表、CHANGELOG）中引用时，**中文名在前、英文 key 在后**：统一写成「中文名（`key`）」形式，例如「超时时间（`timeout`）」「转发图片到其它群（`forward_image`）」；中文名取自 `_conf_schema.json` 的 `description` 字段（`hint` 是问号提示，不要用它当配置名；本项目两项都填了，取 `description`），`key` 用反引号包裹。
@@ -44,6 +44,10 @@
   }
 }
 ```
+
+## 本项目现状
+
+`_conf_schema.json` 已按类别分组（`basic` / `trigger` / `output` / `data` / `advanced`，中文名「基础 / 触发 / 输出 / 数据 / 高级」），共 17 项。代码一律通过 `utils/config.py` 的 `cfg_get()` 读取（自动兼容旧版扁平 key），**禁止直接 `self.config.get("<配置项>")`**。改配置项时三处同步：schema、代码读取、README 配置表；README 的 `###` 分类标题必须与 schema 各组的 `description` 逐字一致。
 
 ## 分组与折叠
 

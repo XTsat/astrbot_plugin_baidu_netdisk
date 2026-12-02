@@ -65,7 +65,7 @@ AstrBot 插件有两种主流架构风格，**新建项目时二选一，全程�
 - `utils/`：通用工具层（font、image、hash 等），禁止 import core/ 或 main
 - `core/`：核心业务层（analyzer、renderer、worker），纯 Python 逻辑
 - 新增常量 → 放 `domain/constants.py`，禁止散落硬编码
-- 新增配置项 → 改 `domain/config.py` 的 dataclass 字段 + 兜底逻辑 + `_conf_schema.json`
+- 新增配置项 → 改 `_conf_schema.json`（扁平/分组保持一致）+ 代码读取（本项目统一走 `utils/config.py` 的 `cfg_get`）+ README 配置表
 
 ## 本项目结构（分层多文件，现行）
 
