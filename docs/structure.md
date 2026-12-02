@@ -83,7 +83,8 @@ astrbot_plugin_baidu_netdisk/
 │   ├── link.py             # 分享链接与提取码解析
 │   ├── fs.py               # 原子写、JSON 事务、通知/清单、目录遍历
 │   ├── github.py           # GitHub release 下载与镜像
-│   └── bpcs.py             # BaiduPCS-Go 配置与登录
+│   ├── bpcs.py             # BaiduPCS-Go 配置与登录
+│   └── config.py           # 分组/扁平配置兼容读取与迁移
 ├── core/                   # 核心层（禁止 import main）
 │   ├── concurrency.py      # 下载槽位与去重守卫
 │   ├── panapi.py           # 网盘 Web API（预检、转存、目录树）
@@ -105,7 +106,7 @@ astrbot_plugin_baidu_netdisk/
   - `paths.py`：插件目录 `PLUGIN_DIR`、数据目录、派生路径与跨模块文件锁
   - `state.py`：运行期**可变**状态单例 `state`（见下方「可变状态」）
 - `utils/`：通用工具层，禁止 import `core/` 或 `main`
-  - `size.py` 尺寸解析与格式化、`link.py` 分享链接解析、`fs.py` 原子写/JSON 事务/通知清单/目录遍历、`github.py` release 下载与镜像、`bpcs.py` BaiduPCS-Go 配置与登录
+  - `size.py` 尺寸解析与格式化、`link.py` 分享链接解析、`fs.py` 原子写/JSON 事务/通知清单/目录遍历、`github.py` release 下载与镜像、`bpcs.py` BaiduPCS-Go 配置与登录、`config.py` 配置分组读取与迁移
 - `core/`：核心业务层，可依赖 `utils/` 与 `domain/`，禁止 import `main`
   - `concurrency.py` 下载槽位与去重守卫、`panapi.py` 网盘 Web API、`download.py` 下载执行与本地文件核对
 - `main.py`：只放 `BaiduNetdiskPlugin`——`@register`、`@filter` 装饰器方法、`__init__`、`terminate`。**装饰器方法必须留在 `main.py`**：AstrBot 的处理器注册依赖类体扫描，挪进 mixin 或子类有漏注册风险

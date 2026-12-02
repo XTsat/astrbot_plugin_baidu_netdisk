@@ -1,134 +1,169 @@
 {
-  "login_hint": {
-    "type": "string",
-    "description": "登录请看文档",
-    "hint": "推荐使用扫码登录: /pan login 1（或 /pan login qr）",
-    "options": [
-      "read"
-    ],
-    "labels": [
-      "我知道了"
-    ],
-    "default": "read"
-  },
-  "bduuss": {
-    "type": "string",
-    "description": "百度网盘 BDUSS Cookie（可选）",
-    "hint": "扫码登录的替代方案。浏览器登录 pan.baidu.com → F12 → Application → Cookies → 复制 BDUSS 值填入，插件启动时自动登录。留空则不启用",
-    "default": ""
-  },
-  "max_file_size": {
-    "type": "int",
-    "description": "下载大小限制（MB），0=不限制",
-    "hint": "0 表示不限大小。填数字则限制在该大小内（官方模式下硬限200MB）",
-    "default": 0
-  },
-  "zip_max_size": {
-    "type": "int",
-    "description": "文件夹打包发送上限（MB），0=不限制",
-    "hint": "文件夹内文件数超过阈值时会打包 zip 发送；超过此大小则不打包（发不动还白占磁盘），改为返回本地路径+文件清单。默认 10240（10GB，对应 QQ 闪传大文件通道）",
-    "default": 10240
-  },
-  "send_files_threshold": {
-    "type": "int",
-    "description": "文件夹逐个发送的文件数阈值",
-    "hint": "文件夹内文件数 ≤ 此值时逐个发送原始文件（更易命中 QQ 秒传，无需完整上传）；超过则打包 zip 发送。0=总是打包。默认 3",
-    "default": 3
-  },
-  "send_mode": {
-    "type": "string",
-    "description": "发送模式",
-    "hint": "onebot: napcat/SnowLuma等OneBot框架，大文件走闪传; official: QQ官方API; other: 其他平台，直接发送文件",
-    "options": [
-      "onebot",
-      "official",
-      "other"
-    ],
-    "labels": [
-      "napcat / SnowLuma (OneBot)",
-      "QQ 官方机器人",
-      "其他平台"
-    ],
-    "default": "onebot"
-  },
-  "blacklist": {
-    "type": "string",
-    "description": "用户黑名单（仅QQ）",
-    "hint": "填入QQ号，多个用英文逗号隔开。被拉黑的用户不回复",
-    "default": "",
-    "condition": {
-      "send_mode": "onebot"
+  "basic": {
+    "type": "object",
+    "description": "基础",
+    "hint": "登录与凭证",
+    "items": {
+      "login_hint": {
+        "type": "string",
+        "description": "登录请看文档",
+        "hint": "推荐使用扫码登录: /pan login 1（或 /pan login qr）",
+        "options": [
+          "read"
+        ],
+        "labels": [
+          "我知道了"
+        ],
+        "default": "read"
+      },
+      "bduuss": {
+        "type": "string",
+        "description": "百度网盘 BDUSS Cookie",
+        "hint": "扫码登录的替代方案。浏览器登录 pan.baidu.com → F12 → Application → Cookies → 复制 BDUSS 值填入，插件启动时自动登录。留空则不启用。可选，留空则不启用。",
+        "default": ""
+      }
     }
   },
-  "plugin_admins": {
-    "type": "string",
-    "description": "插件管理员",
-    "hint": "填入用户 ID（QQ 号等），多个用英文逗号隔开；这些用户可使用 /pan login 与 /pan pcs，留空则仅机器人管理员可用",
-    "default": ""
-  },
-  "download_dir": {
-    "type": "string",
-    "description": "文件下载目录",
-    "hint": "留空则使用 AstrBot 插件数据目录 data/plugin_data/astrbot_plugin_baidu_netdisk/downloads/",
-    "default": ""
-  },
-  "cloud_save_dir": {
-    "type": "string",
-    "description": "网盘转存目录",
-    "hint": "转存文件在网盘中的保存路径，如 /我的资源/AutoTransfer 。留空则使用默认 /我的资源/AutoTransfer",
-    "default": ""
-  },
-  "user_dir_mode": {
-    "type": "string",
-    "description": "用户隔离子目录命名方式",
-    "hint": "hash: 用哈希值命名，不把 QQ 号等原始标识写进网盘目录名（隐私，默认）；raw: 直接用发送者 ID（如 QQ 号）命名，便于在网盘里按用户核查。切换后只影响之后的转存，已存在的隔离子目录不会自动迁移",
-    "options": [
-      "hash",
-      "raw"
-    ],
-    "labels": [
-      "哈希（隐私，默认）",
-      "原始 ID（如 QQ 号，便于核查）"
-    ],
-    "default": "hash"
-  },
-  "auto_delete_cloud": {
-    "type": "bool",
-    "description": "下载后自动删除网盘文件",
-    "hint": "开启后，文件下载到本地并发送后，自动删除网盘中的转存文件以节省空间",
-    "default": true
-  },
-  "local_cleanup_hour": {
-    "type": "int",
-    "description": "每天定时清理本地下载文件（0-23点，-1=关闭）",
-    "hint": "填入小时数（0-23），如填3表示每天凌晨3点清理插件下载到本地的文件。只清理本插件下载的文件，不会动下载目录里的其他文件。填-1则不自动清理",
-    "default": 3
-  },
-  "progress_enabled": {
-    "type": "bool",
-    "description": "下载时显示进度和速度",
-    "hint": "开启后，下载过程中会每隔一段时间报告进度百分比和速度",
-    "default": false
-  },
-  "progress_interval": {
-    "type": "int",
-    "description": "进度更新间隔（秒）",
-    "hint": "下载进度报告的间隔时间，单位秒，建议30-60",
-    "default": 30,
-    "condition": {
-      "progress_enabled": true
+  "trigger": {
+    "type": "object",
+    "description": "触发",
+    "hint": "谁可以触发下载、谁可以使用管理命令",
+    "items": {
+      "blacklist": {
+        "type": "string",
+        "description": "用户黑名单",
+        "hint": "填入QQ号，多个用英文逗号隔开。被拉黑的用户不回复。仅 QQ（onebot）模式生效。",
+        "default": "",
+        "condition": {
+          "send_mode": "onebot"
+        }
+      },
+      "plugin_admins": {
+        "type": "string",
+        "description": "插件管理员",
+        "hint": "填入用户 ID（QQ 号等），多个用英文逗号隔开；这些用户可使用 /pan login 与 /pan pcs，留空则仅机器人管理员可用",
+        "default": ""
+      }
     }
   },
-  "timeout_seconds": {
-    "type": "int",
-    "description": "下载超时时间（秒）",
-    "hint": "-1 表示不超时（不按文件大小设限，大文件/大文件夹也能下完），仅在 12 小时兜底超时以免进程卡死。正数表示固定超时秒数，超时后取消下载",
-    "default": -1
+  "output": {
+    "type": "object",
+    "description": "输出",
+    "hint": "下载完成后怎么发、发多大、是否报进度",
+    "items": {
+      "send_mode": {
+        "type": "string",
+        "description": "发送模式",
+        "hint": "onebot: napcat/SnowLuma等OneBot框架，大文件走闪传; official: QQ官方API; other: 其他平台，直接发送文件",
+        "options": [
+          "onebot",
+          "official",
+          "other"
+        ],
+        "labels": [
+          "napcat / SnowLuma (OneBot)",
+          "QQ 官方机器人",
+          "其他平台"
+        ],
+        "default": "onebot"
+      },
+      "zip_max_size": {
+        "type": "int",
+        "description": "文件夹打包发送上限（MB）",
+        "hint": "文件夹内文件数超过阈值时会打包 zip 发送；超过此大小则不打包（发不动还白占磁盘），改为返回本地路径+文件清单。默认 10240（10GB，对应 QQ 闪传大文件通道）。0=不限制。",
+        "default": 10240
+      },
+      "send_files_threshold": {
+        "type": "int",
+        "description": "文件夹逐个发送的文件数阈值",
+        "hint": "文件夹内文件数 ≤ 此值时逐个发送原始文件（更易命中 QQ 秒传，无需完整上传）；超过则打包 zip 发送。0=总是打包。默认 3",
+        "default": 3
+      },
+      "progress_enabled": {
+        "type": "bool",
+        "description": "下载时显示进度和速度",
+        "hint": "开启后，下载过程中会每隔一段时间报告进度百分比和速度",
+        "default": false
+      },
+      "progress_interval": {
+        "type": "int",
+        "description": "进度更新间隔（秒）",
+        "hint": "下载进度报告的间隔时间，单位秒，建议30-60",
+        "default": 30,
+        "condition": {
+          "progress_enabled": true
+        }
+      }
+    }
   },
-  "allow_insecure_tls": {
-    "type": "bool",
-    "description": "允许不校验证书（不安全）",
-    "hint": "仅影响工具（BaiduPCS-Go）的下载。默认关闭；关闭时证书校验失败会直接报错并改用其它加速源。网络环境证书链不完整、下载工具总是失败时可临时开启：开启后不再校验证书，下载内容存在被中间人替换的风险，请只在可信网络中使用",
-    "default": false
+  "data": {
+    "type": "object",
+    "description": "数据",
+    "hint": "文件与转存目录存放位置，以及下载后的清理",
+    "items": {
+      "download_dir": {
+        "type": "string",
+        "description": "文件下载目录",
+        "hint": "留空则使用 AstrBot 插件数据目录 data/plugin_data/astrbot_plugin_baidu_netdisk/downloads/",
+        "default": ""
+      },
+      "cloud_save_dir": {
+        "type": "string",
+        "description": "网盘转存目录",
+        "hint": "转存文件在网盘中的保存路径，如 /我的资源/AutoTransfer 。留空则使用默认 /我的资源/AutoTransfer",
+        "default": ""
+      },
+      "user_dir_mode": {
+        "type": "string",
+        "description": "用户隔离子目录命名方式",
+        "hint": "hash: 用哈希值命名，不把 QQ 号等原始标识写进网盘目录名（隐私，默认）；raw: 直接用发送者 ID（如 QQ 号）命名，便于在网盘里按用户核查。切换后只影响之后的转存，已存在的隔离子目录不会自动迁移",
+        "options": [
+          "hash",
+          "raw"
+        ],
+        "labels": [
+          "哈希（隐私，默认）",
+          "原始 ID（如 QQ 号，便于核查）"
+        ],
+        "default": "hash"
+      },
+      "auto_delete_cloud": {
+        "type": "bool",
+        "description": "下载后自动删除网盘文件",
+        "hint": "开启后，文件下载到本地并发送后，自动删除网盘中的转存文件以节省空间",
+        "default": true
+      },
+      "local_cleanup_hour": {
+        "type": "int",
+        "description": "每天定时清理本地文件",
+        "hint": "填入小时数（0-23），如填3表示每天凌晨3点清理插件下载到本地的文件。只清理本插件下载的文件，不会动下载目录里的其他文件。填-1则不自动清理。时区按服务器本地时间；-1=关闭。只清理本插件下载的文件。",
+        "default": 3
+      }
+    }
+  },
+  "advanced": {
+    "type": "object",
+    "description": "高级",
+    "hint": "通常无需修改；涉及超时、大小上限与证书校验",
+    "items": {
+      "max_file_size": {
+        "type": "int",
+        "description": "下载大小限制（MB）",
+        "hint": "0 表示不限大小。填数字则限制在该大小内（官方模式下硬限200MB）",
+        "default": 0
+      },
+      "timeout_seconds": {
+        "type": "int",
+        "description": "下载超时时间（秒）",
+        "hint": "-1 表示不超时（不按文件大小设限，大文件/大文件夹也能下完），仅在 12 小时兜底超时以免进程卡死。正数表示固定超时秒数，超时后取消下载",
+        "default": -1
+      },
+      "allow_insecure_tls": {
+        "type": "bool",
+        "description": "允许不校验证书",
+        "hint": "仅影响工具（BaiduPCS-Go）的下载。默认关闭；关闭时证书校验失败会直接报错并改用其它加速源。网络环境证书链不完整、下载工具总是失败时可临时开启：开启后不再校验证书，下载内容存在被中间人替换的风险，请只在可信网络中使用。不安全：开启后不再校验证书，存在被中间人替换文件的风险。",
+        "default": false
+      }
+    }
   }
 }

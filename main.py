@@ -28,6 +28,7 @@ from .core.panapi import list_share_content, _list_share_tree_api, _share_switch
 from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
+from .utils.config import cfg_get, migrate_flat_config
 from .utils.bpcs import _init_bpcs, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
 from .utils.fs import _notice_queue, _notice_take, _schedule_local_cleanup, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
@@ -54,8 +55,18 @@ class BaiduNetdiskPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None) -> None:
         super().__init__(context)
         self.config = config or {}
+        # 旧版扁平配置搬进分组结构：不搬的话 WebUI 分组控件显示默认值，
+        # 用户改任一项保存就会把原有配置整片覆盖。失败不影响启动（读取层仍有扁平回退）
+        try:
+            if migrate_flat_config(self.config):
+                save = getattr(self.config, "save_config", None)
+                if callable(save):
+                    save()
+                logger.info("[baidu_netdisk] 已将旧版扁平配置迁移到分组结构")
+        except Exception as e:
+            logger.warning(f"[baidu_netdisk] ⚠️ 配置迁移失败（{e}），继续按兼容模式读取")
 
-        custom_dir = str(self.config.get("download_dir", "")).strip()
+        custom_dir = str(cfg_get(self.config, "download_dir", "")).strip()
         if custom_dir:
             state.download_dir = os.path.abspath(custom_dir)
         else:
@@ -68,7 +79,7 @@ class BaiduNetdiskPlugin(Star):
             os.makedirs(state.download_dir, exist_ok=True)
         logger.info(f"[baidu_netdisk] download dir: {state.download_dir}")
 
-        cloud_dir = str(self.config.get("cloud_save_dir", "")).strip()
+        cloud_dir = str(cfg_get(self.config, "cloud_save_dir", "")).strip()
         if cloud_dir:
             state.cloud_save_dir = cloud_dir.rstrip("/")
         else:
@@ -76,7 +87,7 @@ class BaiduNetdiskPlugin(Star):
         logger.info(f"[baidu_netdisk] cloud save dir: {state.cloud_save_dir}")
 
         # 用户隔离子目录命名：默认哈希（网盘目录里看不到 QQ 号），raw 直接用发送者 ID（便于核查）
-        user_dir_mode = str(self.config.get("user_dir_mode", DEFAULT_USER_DIR_MODE) or "").strip().lower()
+        user_dir_mode = str(cfg_get(self.config, "user_dir_mode", DEFAULT_USER_DIR_MODE) or "").strip().lower()
         if user_dir_mode not in USER_DIR_MODES:
             if user_dir_mode:
                 logger.warning(f"[baidu_netdisk] ⚠️ 非法的 user_dir_mode ({user_dir_mode})，回退默认 {DEFAULT_USER_DIR_MODE}")
@@ -107,7 +118,7 @@ class BaiduNetdiskPlugin(Star):
             logger.warning(f"[baidu_netdisk] ⚠️ {_BPCS_EXE_NAME} 不可用，首次登录时会自动下载，配置将在下载后生效")
 
         # 解析黑名单
-        bl = str(self.config.get("blacklist", "")).strip()
+        bl = str(cfg_get(self.config, "blacklist", "")).strip()
         self._blacklist = set()
         if bl:
             for uid in re.split(r"[,，\s]+", bl):
@@ -118,7 +129,7 @@ class BaiduNetdiskPlugin(Star):
             logger.info(f"[baidu_netdisk] blacklist: {self._blacklist}")
 
         # 插件管理员：不是机器人管理员也能使用 /pan login、/pan pcs 等管理类命令
-        aw = str(self.config.get("plugin_admins", "")).strip()
+        aw = str(cfg_get(self.config, "plugin_admins", "")).strip()
         self._plugin_admins = set()
         if aw:
             for uid in re.split(r"[,，\s]+", aw):
@@ -150,7 +161,7 @@ class BaiduNetdiskPlugin(Star):
         threading.Thread(target=_init_bpcs, daemon=True).start()
 
         # 可选：配置了 BDUSS 则启动时自动登录
-        bduss_val = str(self.config.get("bduuss", "")).strip()
+        bduss_val = str(cfg_get(self.config, "bduuss", "")).strip()
         if bduss_val:
             threading.Thread(target=self._auto_login_bduss, args=(bduss_val,), daemon=True).start()
 
@@ -534,7 +545,7 @@ class BaiduNetdiskPlugin(Star):
         return cap
 
     def _get_send_mode(self) -> str:
-        return str(self.config.get("send_mode", "onebot")).strip().lower()
+        return str(cfg_get(self.config, "send_mode", "onebot")).strip().lower()
 
     def _allow_insecure_tls(self) -> bool:
         """是否允许工具下载时在证书校验失败后退回不校验模式（默认关，见配置项 allow_insecure_tls）。"""

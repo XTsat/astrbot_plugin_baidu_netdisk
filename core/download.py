@@ -10,6 +10,7 @@ from astrbot.api import AstrBotConfig, logger
 from ..domain.constants import _BPCS_EXE_NAME, BPCS_PATH, DEFAULT_CLOUD_SAVE_DIR, _DOWNLOAD_HARD_CAP_SECONDS, _PARTIAL_GRACE_SECONDS, _PRECOMPRESSED_EXT
 from ..domain.state import state
 from ..utils.bpcs import _bpcs_env, _get_account_folder, _run_bpcs
+from ..utils.config import cfg_get
 from ..utils.fs import _collect_files_under, _collect_new_files, _is_inside_download_dir, _manifest_add, _path_in_bucket, _snapshot_local_files, _validate_remote_path
 from ..utils.size import _parse_size_bytes, _size_matches
 from .panapi import _parse_ls_line
@@ -20,7 +21,7 @@ def _config_int(config: AstrBotConfig, key: str, default: int,
     """读取整数配置：None/空串/非数字等非法值回退默认值，超出范围则收敛到边界。
 
     配置由用户在 WebUI 或配置文件中手填，非法值不应让插件加载失败、也不该在命令执行中途抛异常。"""
-    raw = config.get(key, default)
+    raw = cfg_get(config, key, default)
     try:
         value = int(raw)
     except (TypeError, ValueError):
@@ -38,7 +39,7 @@ def _config_bool(config: AstrBotConfig, key: str, default: bool) -> bool:
     """读取布尔配置，兼容字符串写法（"false"/"0"/"no"/"off" 视为 False）。
 
     直接写 bool("false") 会得到 True：配置文件被手工改成字符串时开关会静默反向。"""
-    raw = config.get(key, default)
+    raw = cfg_get(config, key, default)
     if isinstance(raw, str):
         lowered = raw.strip().lower()
         if lowered in ("true", "1", "yes", "on"):

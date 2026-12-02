@@ -1,10 +1,10 @@
 <div align="center">
+<img src="logo.png" alt="百度网盘下载" width="160" />
 <h1>百度网盘下载</h1>
 <p><strong>百度网盘分享自动下载并发送。登录后全员都可使用。</strong></p>
 <p><sub>百度网盘 &nbsp;&nbsp; 下载分享 &nbsp;&nbsp; QQ &nbsp;&nbsp; Astrbot</sub></p>
 <p>
 <a href="https://github.com/XTsat/astrbot_plugin_baidu_netdisk/tags"><img src="https://img.shields.io/github/v/tag/XTsat/astrbot_plugin_baidu_netdisk?label=version&color=blue" alt="version"></a>
-<a href="https://github.com/XTsat/astrbot_plugin_baidu_netdisk/blob/master/LICENSE"><img src="https://img.shields.io/github/license/XTsat/astrbot_plugin_baidu_netdisk?label=license&color=green" alt="license"></a>
 <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue" alt="platform">
 </p>
 </div>
@@ -68,27 +68,36 @@
 
 ## 三、配置
 
-在 AstrBot WebUI 的插件设置中修改以下配置项：
+在 AstrBot WebUI 的插件设置中修改，配置按类别分组展示，与本页分类一一对应。
+
+### 基础
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| 登录提示（`login_hint`） | string | read | 仅提示用，无需填写 |
-| BDUSS Cookie（`bduuss`） | string | 空 | 填写后启动时自动登录；浏览器 F12 → Application → Cookies 获取 BDUSS |
-| 最大下载大小（`max_file_size`） | int | 0 | 0=不限制；official 模式硬限 200MB |
-| 文件夹打包上限（`zip_max_size`） | int | 10240 | 文件夹打包 zip 的大小上限（MB），0=不限制；超过则不打包，返回本地路径+文件清单 |
-| 逐个发送阈值（`send_files_threshold`） | int | 3 | 文件夹内文件数 ≤ 此值时逐个发送（更易命中秒传）；超过则打包 zip；0=总是打包 |
-| 发送模式（`send_mode`） | string | onebot | onebot：napcat/SnowLuma；official：QQ 官方；other：其他平台 |
+| 登录请看文档（`login_hint`） | string | read | 仅提示用，无需填写 |
+| 百度网盘 BDUSS Cookie（`bduuss`） | string | 空 | 填写后启动时自动登录；浏览器 F12 → Application → Cookies 获取 BDUSS |
+
+### 触发
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
 | 用户黑名单（`blacklist`） | string | 空 | 多个 QQ 号用逗号分隔；仅 onebot 模式生效 |
 | 插件管理员（`plugin_admins`） | string | 空 | 填入用户 ID（QQ 号等），多个用逗号分隔；这些用户可使用 `/pan login` 与 `/pan pcs`；留空则仅机器人管理员可用 |
-| 本地下载目录（`download_dir`） | string | 空 | 留空使用 AstrBot 插件数据目录下的 `downloads/` |
-| 网盘转存目录（`cloud_save_dir`） | string | 空 | 留空使用默认 `/我的资源/AutoTransfer`；每个用户的实际转存目录是它下面的隔离子目录 |
-| 用户隔离子目录（`user_dir_mode`） | string | hash | hash：用哈希值命名，不把 QQ 号写进网盘目录名（隐私，默认）；raw：直接用发送者 ID（如 QQ 号）命名，便于在网盘里按用户核查。切换后只影响之后的转存，已有目录不会自动迁移 |
-| 下载后自动删除转存（`auto_delete_cloud`） | bool | true | 文件下载并发送后只删除自己转存的网盘文件（回收站可找回），不影响他人 |
-| 本地定时清理（`local_cleanup_hour`） | int | 3 | 每天几点清理插件下载的本地文件（只清理本插件下载的；-1=关闭） |
-| 下载进度显示（`progress_enabled`） | bool | false | 开启后下载时定期报告进度和速度 |
-| 进度更新间隔（`progress_interval`） | int | 30 | 进度报告间隔（秒），建议 30-60 |
-| 下载超时（`timeout_seconds`） | int | -1 | -1=不超时（不按大小设限，仅在 12 小时兜底超时）；正数=固定超时秒数，超时后自动终止下载进程 |
-| 允许不校验证书（`allow_insecure_tls`） | bool | false | 仅影响工具（BaiduPCS-Go）的下载：开启后证书校验失败不再报错，改为不校验证书继续下载，**存在被中间人替换文件的风险，仅建议在证书链不完整的可信网络里临时开启** |
+
+### 输出
+
+<details>
+<summary>输出与进度（5 项）</summary>
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| 发送模式（`send_mode`） | string | onebot | onebot：napcat/SnowLuma；official：QQ 官方；other：其他平台 |
+| 文件夹打包发送上限（MB）（`zip_max_size`） | int | 10240 | 文件夹打包 zip 的大小上限（MB），0=不限制；超过则不打包，返回本地路径+文件清单 |
+| 文件夹逐个发送的文件数阈值（`send_files_threshold`） | int | 3 | 文件夹内文件数 ≤ 此值时逐个发送（更易命中秒传）；超过则打包 zip；0=总是打包 |
+| 下载时显示进度和速度（`progress_enabled`） | bool | false | 开启后下载时定期报告进度和速度 |
+| 进度更新间隔（秒）（`progress_interval`） | int | 30 | 进度报告间隔（秒），建议 30-60 |
+
+</details>
 
 **发送模式对比**：
 
@@ -100,6 +109,29 @@
 
 - `max_file_size` 决定「是否下载」，`send_mode` 决定「怎么发」；official 模式超 200MB 时不会上传，直接返回原分享链接（文件已下载到本地，可从本地路径自取）
 - `send_mode` 未配置时根据当前平台自动选择 onebot 或 official
+
+### 数据
+
+<details>
+<summary>目录与清理（5 项）</summary>
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| 文件下载目录（`download_dir`） | string | 空 | 留空使用 AstrBot 插件数据目录下的 `downloads/` |
+| 网盘转存目录（`cloud_save_dir`） | string | 空 | 留空使用默认 `/我的资源/AutoTransfer`；每个用户的实际转存目录是它下面的隔离子目录 |
+| 用户隔离子目录命名方式（`user_dir_mode`） | string | hash | hash：用哈希值命名，不把 QQ 号写进网盘目录名（隐私，默认）；raw：直接用发送者 ID（如 QQ 号）命名，便于在网盘里按用户核查。切换后只影响之后的转存，已有目录不会自动迁移 |
+| 下载后自动删除网盘文件（`auto_delete_cloud`） | bool | true | 文件下载并发送后只删除自己转存的网盘文件（回收站可找回），不影响他人 |
+| 每天定时清理本地文件（`local_cleanup_hour`） | int | 3 | 每天几点清理插件下载的本地文件（只清理本插件下载的；-1=关闭） |
+
+</details>
+
+### 高级
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|--------|------|--------|------|
+| 下载大小限制（MB）（`max_file_size`） | int | 0 | 0=不限制；official 模式硬限 200MB |
+| 下载超时时间（秒）（`timeout_seconds`） | int | -1 | -1=不超时（不按大小设限，仅在 12 小时兜底超时）；正数=固定超时秒数，超时后自动终止下载进程 |
+| 允许不校验证书（`allow_insecure_tls`） | bool | false | 仅影响工具（BaiduPCS-Go）的下载：开启后证书校验失败不再报错，改为不校验证书继续下载，**存在被中间人替换文件的风险，仅建议在证书链不完整的可信网络里临时开启** |
 
 ## 四、其它
 
@@ -150,5 +182,4 @@
 ### 项目信息
 
 - 项目地址：https://github.com/XTsat/astrbot_plugin_baidu_netdisk
-- License：AGPL-3.0
 - 更新日志见 [CHANGELOG.md](CHANGELOG.md)
