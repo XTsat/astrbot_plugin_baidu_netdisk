@@ -115,6 +115,8 @@ class BaiduNetdiskPlugin(Star):
         self._download_status: dict[str, dict] = {}
         # 视图「最近下载」扫描结果缓存：(monotonic, files)，避免每次轮询都遍历下载目录
         self._view_recent_cache: tuple[float, list] | None = None
+        # 视图触发的后台任务最近一次错误（下载/分享解析失败时展示给页面）
+        self._view_last_error: str = ""
         # 用户级串行锁：同一用户的两个下载任务不能同时跑（共用同一个转存目录，
         # 并发时会把对方的文件算进本次结果、也会互相踩转存目录）
         self._user_locks = {}
@@ -251,6 +253,7 @@ class BaiduNetdiskPlugin(Star):
             "cloud_dir": state.cloud_save_dir or "",
             "active": active,
             "recent": recent,
+            "last_error": self._view_last_error,
             "counts": {
                 "active": len(active),
                 "recent": len(recent),
@@ -310,6 +313,7 @@ class BaiduNetdiskPlugin(Star):
                 install_err = await self._ensure_bpcs_ready()
                 if install_err:
                     logger.error(f"[baidu_netdisk] ❌ 视图下载前自动安装失败: {install_err}")
+                    self._view_last_error = install_err
                     return
             self._set_download_phase(dl_key, "下载中")
             prog_q = queue.Queue()
@@ -324,18 +328,81 @@ class BaiduNetdiskPlugin(Star):
             result = await dl_future
             if "error" in result:
                 logger.error(f"[baidu_netdisk] ❌ 视图下载失败: {result['error']}")
+                self._view_last_error = str(result["error"])
             else:
                 logger.info(f"[baidu_netdisk] 视图下载完成: {path} -> {result.get('path')}")
+                self._view_last_error = ""
                 self._view_recent_cache = None
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.error(f"[baidu_netdisk] ❌ 视图下载任务异常: {e}")
+            self._view_last_error = f"下载任务异常：{e}"
         finally:
             if dl_future is None:
                 guard.abandon()
             elif not dl_future.done():
                 logger.warning(f"[baidu_netdisk] ⚠️ 视图下载任务被取消，下载仍在继续: {path}")
+
+    async def _job_view_share_download(self, surl: str, pwd: str) -> None:
+        """视图触发的「分享链接直接下载」：解析 → 转存到独立临时目录 → 下载，不发聊天消息。"""
+        uid = "webui"
+        dl_key = f"view:share:{surl}"
+        try:
+            if not _ensure_bpcs_exe():
+                install_err = await self._ensure_bpcs_ready()
+                if install_err:
+                    logger.error(f"[baidu_netdisk] ❌ 视图分享下载前自动安装失败: {install_err}")
+                    self._view_last_error = install_err
+                    return
+            listed = await asyncio.to_thread(self._transfer_and_list, surl, pwd, uid)
+            if "error" in listed:
+                logger.error(f"[baidu_netdisk] ❌ 视图分享解析失败: {listed['error']}")
+                self._view_last_error = str(listed["error"])
+                return
+            # 每次分享下载用独立临时目录：多根项也不会把用户其他转存内容一起下载
+            cloud_dir = f"{self._cloud_dir_for(uid)}/view-{uuid.uuid4().hex[:8]}"
+            tr = await asyncio.to_thread(_transfer_via_api, surl, pwd, cloud_dir)
+            if "error" in tr:
+                logger.error(f"[baidu_netdisk] ❌ 视图分享转存失败: {tr['error']}")
+                self._view_last_error = str(tr["error"])
+                return
+            try:
+                guard, _queued = await self._begin_download(uid, dl_key, f"分享 {surl}")
+            except _DuplicateDownloadError:
+                logger.warning(f"[baidu_netdisk] ⚠️ 视图分享下载重复: {surl}")
+                return
+            dl_future: asyncio.Future | None = None
+            try:
+                self._set_download_phase(dl_key, "下载中")
+                prog_q = queue.Queue()
+                dl_future = guard.start(
+                    download_from_cloud, "", self._get_max_mb(), prog_q,
+                    cloud_dir, "", False, True)
+                info = None
+                while not dl_future.done():
+                    info, _text = _next_progress(prog_q, info)
+                    if info:
+                        self._note_download_progress(dl_key, info)
+                    await self._interruptible_sleep(dl_future, 1)
+                result = await dl_future
+                if "error" in result:
+                    logger.error(f"[baidu_netdisk] ❌ 视图分享下载失败: {result['error']}")
+                    self._view_last_error = str(result["error"])
+                else:
+                    logger.info(f"[baidu_netdisk] 视图分享下载完成: {surl} -> {result.get('path')}")
+                    self._view_last_error = ""
+                    self._view_recent_cache = None
+            finally:
+                if dl_future is None:
+                    guard.abandon()
+                elif not dl_future.done():
+                    logger.warning(f"[baidu_netdisk] ⚠️ 视图分享下载任务被取消: {surl}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"[baidu_netdisk] ❌ 视图分享下载任务异常: {e}")
+            self._view_last_error = f"分享下载任务异常：{e}"
 
     async def api_view_action(self) -> object:
         """视图写操作：网盘下载 / 删除 / 重命名 / 新建文件夹，以及本地文件删除 / 重命名。"""
@@ -351,6 +418,22 @@ class BaiduNetdiskPlugin(Star):
         raw_path = body.get("path") or "/"
         name = self._clean_view_name(body.get("name"))
 
+        if op == "share_download":
+            self._view_last_error = ""
+            link = str(body.get("link") or "").strip()
+            pwd = str(body.get("pwd") or "").strip()
+            surl, pwd = self._normalize_link(link, pwd)
+            if not surl:
+                return error_response("无法识别百度网盘分享链接", 400)
+            if not _init_bpcs():
+                return error_response("百度网盘未登录：请先在聊天里完成 /pan login", 400)
+            key = f"view:share:{surl}"
+            if key in self._active_downloads or key in self._pending_jobs:
+                return error_response("该分享正在下载中", 400)
+            self._spawn_background_job(
+                self._job_view_share_download(surl, pwd), key, "webui", f"分享 {surl}")
+            return json_response({"ok": True, "message": "已开始解析并下载整个分享，完成后会出现在「最近下载」"})
+
         if op.startswith("cloud_"):
             path = self._normalize_view_path(raw_path)
             if path is None:
@@ -358,6 +441,7 @@ class BaiduNetdiskPlugin(Star):
             if path == "/" and op in ("cloud_download", "cloud_delete", "cloud_rename"):
                 return error_response("不能对根目录执行该操作", 400)
             if op == "cloud_download":
+                self._view_last_error = ""
                 if not _init_bpcs():
                     return error_response("百度网盘未登录：请先在聊天里完成 /pan login 再下载", 400)
                 err = self._start_view_download(path)

@@ -29,7 +29,11 @@ const els = {
   cloudList: document.getElementById("cloud-list"),
   cloudUp: document.getElementById("cloud-up"),
   cloudMkdir: document.getElementById("cloud-mkdir"),
+  shareLink: document.getElementById("share-link"),
+  sharePwd: document.getElementById("share-pwd"),
+  shareDownload: document.getElementById("share-download"),
   toast: document.getElementById("toast"),
+  viewError: document.getElementById("view-error"),
   modal: document.getElementById("modal"),
   modalTitle: document.getElementById("modal-title"),
   modalDesc: document.getElementById("modal-desc"),
@@ -180,8 +184,31 @@ async function runAction(op, payload) {
       await loadCloud(state.path, { silent: true });
     }
     await loadOverview({ silent: true });
+    return true;
   } catch (error) {
     toast(`操作失败：${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
+async function submitShareDownload() {
+  const link = els.shareLink.value.trim();
+  const pwd = els.sharePwd.value.trim();
+  if (!link) {
+    toast("请先粘贴百度网盘分享链接或整段分享文案");
+    els.shareLink.focus();
+    return;
+  }
+  els.shareDownload.disabled = true;
+  els.shareDownload.textContent = "解析中…";
+  try {
+    if (await runAction("share_download", { link, pwd })) {
+      els.shareLink.value = "";
+      els.sharePwd.value = "";
+    }
+  } finally {
+    els.shareDownload.disabled = false;
+    els.shareDownload.textContent = "解析并下载";
   }
 }
 
@@ -192,6 +219,7 @@ async function loadOverview(options = {}) {
     const data = await apiGet("overview");
     state.overview = data;
     renderHeader(data);
+    renderViewError(data.last_error);
     renderStats(data);
     renderActive(data.active || []);
     renderRecent(data.recent || []);
@@ -217,6 +245,12 @@ function renderHeader(data) {
   const count = Number(data.counts?.active || 0);
   els.activeBadge.textContent = String(count);
   els.activeBadge.hidden = count === 0;
+}
+
+function renderViewError(message) {
+  const text = String(message || "").trim();
+  els.viewError.textContent = text;
+  els.viewError.hidden = !text;
 }
 
 function renderStats(data) {
@@ -490,6 +524,15 @@ function bindEvents() {
   });
 
   document.getElementById("refresh-downloads").addEventListener("click", () => loadOverview());
+  els.shareDownload.addEventListener("click", submitShareDownload);
+  [els.shareLink, els.sharePwd].forEach((input) => {
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitShareDownload();
+      }
+    });
+  });
   document.getElementById("cloud-refresh").addEventListener("click", () => loadCloud(state.path));
   els.cloudMkdir.addEventListener("click", async () => {
     const name = await promptAction("新建文件夹", `在 ${state.path || "/"} 下新建文件夹：`, "新建文件夹", "创建");

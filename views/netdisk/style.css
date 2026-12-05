@@ -308,6 +308,66 @@ button {
 
 /* ---- 概览卡片 ---- */
 
+.card--share {
+  margin-bottom: 16px;
+}
+
+.share-form {
+  display: flex;
+  gap: 8px;
+  padding: 14px 18px;
+  flex-wrap: wrap;
+}
+
+.text-input {
+  min-width: 0;
+  flex: 1 1 280px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+
+.text-input:focus {
+  outline: none;
+  border-color: var(--brand-strong);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+
+.text-input--pwd {
+  flex: 0 1 160px;
+}
+
+.share-form .btn {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 560px) {
+  .text-input,
+  .text-input--pwd {
+    flex: 1 1 100%;
+  }
+
+  .share-form .btn {
+    width: 100%;
+  }
+}
+
+.alert {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid rgba(229, 72, 77, 0.3);
+  border-radius: 10px;
+  background: rgba(229, 72, 77, 0.1);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
