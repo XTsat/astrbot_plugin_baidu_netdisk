@@ -401,11 +401,11 @@ function renderRecent(files) {
     const badge = file.active
       ? `<span class="file-badge is-active">下载中</span>`
       : (file.partial ? `<span class="file-badge is-partial">未完成</span>` : "");
-    const actions = (file.active || file.partial)
-      ? `<span class="file-badge-hint">${file.active ? "完成后可操作" : "残留临时文件"}</span>`
+    const actions = file.active
+      ? `<span class="file-badge-hint">完成后可操作</span>`
       : `<div class="row-actions">
-          <button class="icon-btn" type="button" data-act="local_rename"
-            data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">重命名</button>
+          ${file.partial ? "" : `<button class="icon-btn" type="button" data-act="local_rename"
+            data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">重命名</button>`}
           <button class="icon-btn is-danger" type="button" data-act="local_delete"
             data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">删除</button>
         </div>`;
