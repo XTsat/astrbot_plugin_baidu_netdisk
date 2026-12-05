@@ -366,15 +366,21 @@ function renderActive(tasks) {
   els.activeList.innerHTML = tasks.map((task) => {
     const total = Number(task.total) || 0;
     const current = Number(task.current) || 0;
+    const speed = Number(task.speed) || 0;
     const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
     const active = task.phase === "下载中";
+    const speedText = speed > 0 ? ` · ${formatSize(speed)}/s` : "";
     const hasPercent = active && total > 0 && percent > 0;
     const progressClass = hasPercent ? "" : " is-pending";
     const width = hasPercent ? percent : 0;
-    const side = active && total > 0
-      ? `<div class="task-percent">${percent.toFixed(1)}%</div>
-         <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}</div>`
-      : `<div class="task-percent">—</div><div class="task-size">${escapeHtml(task.phase || "")}</div>`;
+    let side = `<div class="task-percent">—</div><div class="task-size">${escapeHtml(task.phase || "")}</div>`;
+    if (active && total > 0) {
+      side = `<div class="task-percent">${percent.toFixed(1)}%</div>
+         <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}${escapeHtml(speedText)}</div>`;
+    } else if (active && current > 0) {
+      side = `<div class="task-percent">${escapeHtml(formatSize(current))}</div>
+         <div class="task-size">已下载${escapeHtml(speedText)}</div>`;
+    }
     return `
       <div class="task">
         <div class="task-icon" aria-hidden="true">${taskIcon(task.phase)}</div>

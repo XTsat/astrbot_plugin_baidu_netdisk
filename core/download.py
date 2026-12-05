@@ -65,8 +65,10 @@ def _next_progress(prog_q: "queue.Queue", file_info: tuple | None) -> tuple[tupl
     except queue.Empty:
         return file_info, None  # 本轮没取到进度消息，继续轮询
     if isinstance(msg, tuple) and msg[0] == "_info":
+        if len(msg) >= 6:
+            # (文件名, 总大小, 本地目录, 目录基线, 本地文件路径)
+            return (msg[1], msg[2], msg[3], msg[4], msg[5]), None
         if len(msg) >= 5:
-            # 文件夹：多带本地目录与基线体积，调用方据此估算进度
             return (msg[1], msg[2], msg[3], msg[4]), None
         return (msg[1], msg[2]), None  # (文件名, 总大小)
     if isinstance(msg, tuple) and msg[0] == "_error":
@@ -193,7 +195,13 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
     # 把文件信息塞进队列，给 handler 监控文件大小用
     # 如果 file_size 为0但文件非目录，把 0 也塞进去，让 handler 监控时用实际文件大小
     if progress_queue is not None and not is_dir:
-        progress_queue.put(("_info", file_name, file_size))
+        local_hint = ""
+        try:
+            candidates = _local_candidates(full_path, file_name)
+            local_hint = candidates[0] if candidates else ""
+        except Exception:
+            local_hint = ""
+        progress_queue.put(("_info", file_name, file_size, "", 0, local_hint))
     # 文件夹下载前先记录本地已有文件，下载完成后据此精确归属「本次产生」的文件
     before_files = _snapshot_local_files(state.download_dir) if is_dir else {}
     # 文件夹没有单文件大小：按「下载前后本地目录增长」估算进度，先记一份目录体积基线
@@ -205,7 +213,7 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
                   if account else "")
         folder_dir = mirror if mirror and os.path.isdir(mirror) else ""
         folder_base = _dir_size(folder_dir) if folder_dir else 0
-        progress_queue.put(("_info", file_name, 0, folder_dir, folder_base))
+        progress_queue.put(("_info", file_name, 0, folder_dir, folder_base, ""))
     dl_started_at = time.time()
     try:
         proc = subprocess.Popen(

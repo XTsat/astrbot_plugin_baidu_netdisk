@@ -219,7 +219,7 @@ class BaiduNetdiskPlugin(Star):
         for _key, info in sorted(self._download_status.items(),
                                  key=lambda kv: kv[1].get("started", 0.0)):
             started = float(info.get("started") or 0.0)
-            current, total = self._download_entry_progress(info)
+            current, total, speed = self._download_entry_progress(info)
             percent = round(min(current / total * 100.0, 100.0), 1) if total > 0 and current > 0 else 0.0
             active.append({
                 "uid": str(info.get("uid") or ""),
@@ -229,6 +229,7 @@ class BaiduNetdiskPlugin(Star):
                 "percent": percent,
                 "current": current,
                 "total": total,
+                "speed": round(speed, 1),
             })
         now = time.monotonic()
         cache = self._view_recent_cache
@@ -998,17 +999,36 @@ class BaiduNetdiskPlugin(Star):
                     continue
         return total
 
-    def _download_entry_progress(self, info: dict) -> tuple[int, int]:
-        """返回 (已下载字节, 总字节)：单文件按文件大小，文件夹按目录累计。"""
+    def _download_entry_progress(self, info: dict) -> tuple[int, int, float]:
+        """返回 (已下载字节, 总字节, 速度字节/秒)：单文件按文件大小，文件夹按目录累计。
+
+        速度用两次采样的差值估算（每次状态查询/页面轮询各采一次），不使用阻塞式测速。"""
         total = int(info.get("total") or 0)
+        local = str(info.get("local") or "")
         fname = str(info.get("fname") or "")
         dir_path = str(info.get("dir") or "")
-        if dir_path:
+        current = 0
+        if local and os.path.isfile(local):
+            try:
+                current = os.path.getsize(local)
+            except OSError:
+                current = 0
+        elif dir_path:
             base = int(info.get("dir_base") or 0)
-            return max(0, self._local_dir_size(dir_path) - base), total
-        if fname:
-            return _get_local_file_size(fname), total
-        return 0, total
+            current = max(0, self._local_dir_size(dir_path) - base)
+        elif fname:
+            current = _get_local_file_size(fname)
+        now = time.monotonic()
+        speed = float(info.get("last_speed") or 0.0)
+        sample = info.get("progress_sample")
+        if (isinstance(sample, tuple) and len(sample) == 2 and now - float(sample[0]) >= 1.0
+                and current >= int(sample[1])):
+            speed = (current - int(sample[1])) / (now - float(sample[0]))
+            info["progress_sample"] = (now, current)
+            info["last_speed"] = speed
+        elif not isinstance(sample, tuple):
+            info["progress_sample"] = (now, current)
+        return current, total, speed
 
     def _note_download_progress(self, dl_key: str, file_info: tuple) -> None:
         """记录下载文件名 / 目录与总大小，供状态查询实时按本地文件大小算百分比。
@@ -1022,6 +1042,8 @@ class BaiduNetdiskPlugin(Star):
         if len(file_info) >= 4:
             entry["dir"] = file_info[2]
             entry["dir_base"] = file_info[3]
+        if len(file_info) >= 5:
+            entry["local"] = file_info[4]
 
     def _render_download_status(self, uid: str = "", show_all: bool = False) -> str:
         """拼出下载状态文本（show_all=True 时为全部用户，仅管理员命令/工具调用）。"""
@@ -1052,10 +1074,11 @@ class BaiduNetdiskPlugin(Star):
             seg = [f"{idx}. {label}",
                    f"{info.get('phase') or '下载中'}", f"已用时 {used}"]
             if info.get("phase") == "下载中":
-                current, total = self._download_entry_progress(info)
+                current, total, speed = self._download_entry_progress(info)
                 if total > 0 and current > 0:
                     pct = min(current / total * 100, 100.0)
-                    seg.append(f"{pct:.1f}%（{_format_size(str(current))} / {_format_size(str(total))}）")
+                    speed_txt = f" · {_format_size(str(speed))}/s" if speed > 0 else ""
+                    seg.append(f"{pct:.1f}%（{_format_size(str(current))} / {_format_size(str(total))}{speed_txt}）")
                 elif current > 0:
                     seg.append(f"已下载 {_format_size(str(current))}")
                 else:
@@ -1063,7 +1086,7 @@ class BaiduNetdiskPlugin(Star):
             elif info.get("dir"):
                 seg.append(f"已下载 {_format_size(str(self._local_dir_size(str(info['dir']))))}")
             lines.append(" · ".join(seg))
-        lines.append("💡 百分比按本地文件大小 / 云端文件大小估算；文件夹下载不统计百分比。")
+        lines.append("💡 百分比按本地文件大小 / 云端文件大小估算；文件夹按目录增长量估算，速度是两次采样的平均值。")
         return "\n".join(lines)
 
     # ---- AI 挑选（/pan pick） ----
