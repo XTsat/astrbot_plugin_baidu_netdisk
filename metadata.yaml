@@ -19,3 +19,8 @@ support_platforms:
   - aiocqhttp
   - qq_official
   - qq_official_webhook
+
+views:
+  - name: netdisk
+    title: 百度网盘
+    description: 下载任务与我的网盘文件

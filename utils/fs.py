@@ -239,6 +239,30 @@ def _snapshot_local_files(root: str) -> dict:
         snap[p] = (st.st_size, st.st_mtime_ns)
     return snap
 
+def _recent_files(root: str, limit: int = 50, max_scan: int = 3000) -> list:
+    """按修改时间倒序收集目录下最近的若干文件（供 WebUI 视图展示）。
+
+    只做展示用途：限制扫描数量，避免下载目录很大时把请求拖住。"""
+    if not root or not os.path.isdir(root):
+        return []
+    found: list[dict] = []
+    scanned = 0
+    for cur, _dirs, names in os.walk(root):
+        for name in names:
+            scanned += 1
+            if scanned > max_scan:
+                break
+            path = os.path.join(cur, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            found.append({"name": name, "path": path, "size": st.st_size, "mtime": st.st_mtime})
+        if scanned > max_scan:
+            break
+    found.sort(key=lambda item: item["mtime"], reverse=True)
+    return found[:max(0, int(limit))]
+
 def _collect_files_under(root: str) -> list:
     """收集目录下所有文件为 {path, name, size}。"""
     return [{"path": p, "name": os.path.basename(p), "size": st.st_size}

@@ -99,6 +99,8 @@ astrbot_plugin_baidu_netdisk/
 ├── requirements.txt        # 运行时依赖（requests>=2.28）
 ├── AGENTS.md               # 本文件
 ├── agent-docs/             # AGENTS.md 的模板细则页（本目录已迁走；项目自有文档另放 docs/）
+├── views/
+│   └── netdisk/            # WebUI 页面：下载任务 + 我的网盘
 ├── docs/                   # 项目自己的文档（当前仅 research/ 调研笔记）
 └── .gitignore
 ```

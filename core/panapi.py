@@ -387,6 +387,52 @@ def _list_share_tree_api(surl: str, pwd: str) -> dict:
     lines.append(_TREE_NUM_HINT)
     return {"text": "\n".join(lines), "items": items}
 
+def list_my_disk(path: str = "/") -> dict:
+    """列出自己网盘的某个目录（只读，供 WebUI 视图浏览「我的网盘」）。
+
+    返回 {"path", "items": [{name,path,is_dir,size,mtime}], "has_more"} 或 {"error"}。
+    与分享目录树不同：这里读的是当前登录账号自己的网盘，需要有效登录凭证。"""
+    sess = _build_pan_session()
+    if sess is None:
+        return {"error": _MSG_NEED_LOGIN}
+    token = _get_bdstoken(sess)
+    params = {
+        "order": "name", "desc": "0", "showempty": "0",
+        "web": "1", "page": "1", "num": "1000",
+        "dir": path or "/", "channel": "chunlei", "app_id": "250528", "clienttype": "0",
+    }
+    if token:
+        params["bdstoken"] = token
+    try:
+        r = sess.get("https://pan.baidu.com/api/list", params=params,
+                     headers={"Referer": "https://pan.baidu.com/disk/main"}, timeout=20)
+    except Exception as e:
+        logger.error(f"[baidu_netdisk] ❌ 读取网盘目录失败: {e}")
+        return {"error": f"访问百度网盘失败（{type(e).__name__}），请稍后重试"}
+    try:
+        j = r.json()
+    except ValueError:
+        return {"error": "百度网盘返回了无法解析的内容，请稍后重试"}
+    errno = j.get("errno")
+    if errno != 0:
+        return {"error": f"读取网盘目录失败（errno={errno}）"}
+    base = (path or "/").rstrip("/")
+    items = []
+    for f in j.get("list") or []:
+        name = str(f.get("server_filename") or "").strip()
+        if not name:
+            continue
+        is_dir = str(f.get("isdir")) == "1"
+        items.append({
+            "name": name,
+            "path": f"{base}/{name}" if base else f"/{name}",
+            "is_dir": is_dir,
+            "size": int(f.get("size") or 0),
+            "mtime": int(f.get("server_mtime") or 0),
+        })
+    items.sort(key=lambda item: (not item["is_dir"], item["name"].lower()))
+    return {"path": path or "/", "items": items, "has_more": bool(j.get("has_more"))}
+
 def list_share_content(surl: str, pwd: str = "") -> dict:
     """列出分享目录树（API 直连，不转存、不占网盘空间）。"""
     result = _list_share_tree_api(surl, pwd)

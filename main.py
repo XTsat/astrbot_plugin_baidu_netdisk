@@ -22,15 +22,26 @@ from astrbot.api.message_components import File, Image, Plain
 from astrbot.api.star import Context, Star, register
 from astrbot.core.star.filter.command import GreedyStr
 
+try:
+    from astrbot.api.web import error_response, json_response, request
+except ImportError:  # 旧版 AstrBot 没有插件 Web API：视图不会注册，这里只做导入兜底
+    request = None
+
+    def json_response(data: object) -> object:
+        return data
+
+    def error_response(message: str, status_code: int = 400) -> object:
+        return {"error": message}
+
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
 from .core.download import _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
-from .core.panapi import list_share_content, _list_share_tree_api, _share_switch_lock, _transfer_via_api
+from .core.panapi import list_my_disk, list_share_content, _list_share_tree_api, _share_switch_lock, _transfer_via_api
 from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, migrate_flat_config
 from .utils.bpcs import _first_bpcs_user, _init_bpcs, _load_bpcs_config, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
-from .utils.fs import _notice_queue, _notice_take, _schedule_local_cleanup, _user_bucket
+from .utils.fs import _notice_queue, _notice_take, _recent_files, _schedule_local_cleanup, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
 from .utils.link import parse_share_link
 from .utils.size import _format_size
@@ -102,6 +113,8 @@ class BaiduNetdiskPlugin(Star):
         self._active_downloads = {}
         # 下载状态查询：dl_key -> {uid, label, phase, started, fname, total}，/pan status 读取
         self._download_status: dict[str, dict] = {}
+        # 视图「最近下载」扫描结果缓存：(monotonic, files)，避免每次轮询都遍历下载目录
+        self._view_recent_cache: tuple[float, list] | None = None
         # 用户级串行锁：同一用户的两个下载任务不能同时跑（共用同一个转存目录，
         # 并发时会把对方的文件算进本次结果、也会互相踩转存目录）
         self._user_locks = {}
@@ -161,12 +174,101 @@ class BaiduNetdiskPlugin(Star):
         state.local_cleanup_hour = cleanup_hour
         _schedule_local_cleanup(cleanup_hour)
 
+        self._register_view_apis()
+
         threading.Thread(target=_init_bpcs, daemon=True).start()
 
         # 可选：配置了 BDUSS 则启动时自动登录
         bduss_val = str(cfg_get(self.config, "bduuss", "")).strip()
         if bduss_val:
             threading.Thread(target=self._auto_login_bduss, args=(bduss_val,), daemon=True).start()
+
+    # ---- WebUI 视图接口 ----
+
+    def _register_view_apis(self) -> None:
+        """注册视图用的 Web API（路由必须带插件名前缀）。旧版 AstrBot 没有该能力时只记日志。"""
+        register_api = getattr(self.context, "register_web_api", None)
+        if not callable(register_api):
+            logger.warning("[baidu_netdisk] ⚠️ 当前 AstrBot 不支持插件 Web API，视图页面不可用")
+            return
+        base = "/astrbot_plugin_baidu_netdisk"
+        register_api(f"{base}/overview", self.api_view_overview, ["GET"], "百度网盘视图：概览与下载任务")
+        register_api(f"{base}/cloud", self.api_view_cloud, ["GET"], "百度网盘视图：我的网盘文件")
+
+    @staticmethod
+    def _normalize_view_path(raw: object) -> str | None:
+        """视图传来的网盘路径规范化；含 `..`、反斜杠等越界写法返回 None。"""
+        text = str(raw or "/").strip()
+        if "\\" in text:
+            return None
+        if not text.startswith("/"):
+            text = "/" + text
+        parts = [seg for seg in text.split("/") if seg and seg != "."]
+        if any(seg == ".." for seg in parts):
+            return None
+        return "/" + "/".join(parts) if parts else "/"
+
+    async def api_view_overview(self) -> object:
+        """视图概览：登录/工具状态、进行中任务、最近下载文件。"""
+        if request is None:
+            return error_response("当前 AstrBot 不支持插件 Web API")
+        active = []
+        for _key, info in sorted(self._download_status.items(),
+                                 key=lambda kv: kv[1].get("started", 0.0)):
+            started = float(info.get("started") or 0.0)
+            fname = str(info.get("fname") or "")
+            total = int(info.get("total") or 0)
+            current = _get_local_file_size(fname) if fname else 0
+            percent = round(min(current / total * 100.0, 100.0), 1) if total > 0 and current > 0 else 0.0
+            active.append({
+                "uid": str(info.get("uid") or ""),
+                "label": str(info.get("label") or "下载任务"),
+                "phase": str(info.get("phase") or "下载中"),
+                "elapsed": max(0, int(time.monotonic() - started)) if started else 0,
+                "percent": percent,
+                "current": current,
+                "total": total,
+            })
+        now = time.monotonic()
+        cache = self._view_recent_cache
+        if cache is not None and now - cache[0] < 10:
+            recent = cache[1]
+        else:
+            recent = await asyncio.to_thread(_recent_files, state.download_dir or "", 50)
+            self._view_recent_cache = (now, recent)
+        tool_ready = _ensure_bpcs_exe()
+        login = bool(_init_bpcs()) if tool_ready else False
+        account = ""
+        if login:
+            user = _first_bpcs_user(_load_bpcs_config(quiet=True) or {})
+            account = str(user.get("name") or user.get("uid") or "")
+        return json_response({
+            "login": login,
+            "account": account,
+            "tool_ready": tool_ready,
+            "download_dir": state.download_dir or "",
+            "cloud_dir": state.cloud_save_dir or "",
+            "active": active,
+            "recent": recent,
+            "counts": {
+                "active": len(active),
+                "recent": len(recent),
+                "recent_bytes": sum(int(item.get("size") or 0) for item in recent),
+            },
+        })
+
+    async def api_view_cloud(self) -> object:
+        """视图：浏览当前登录账号自己的网盘目录（只读）。"""
+        if request is None:
+            return error_response("当前 AstrBot 不支持插件 Web API")
+        raw = request.query.get("path") or "/"
+        path = self._normalize_view_path(raw)
+        if path is None:
+            return error_response("目录路径不合法", 400)
+        result = await asyncio.to_thread(list_my_disk, path)
+        if "error" in result:
+            return error_response(str(result["error"]), 400)
+        return json_response(result)
 
     def _auto_login_bduss(self, bduss: str) -> None:
         time.sleep(2)  # 等待 _init_bpcs 先跑完

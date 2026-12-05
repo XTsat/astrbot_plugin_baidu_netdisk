@@ -3,7 +3,7 @@
 > 本文件是 [`../AGENTS.md`](../AGENTS.md) 的细则页：`metadata.yaml` 各字段口径、`category` 分类取值，以及改完元数据要同步什么。
 > 不在自动注入范围内，需要时用 `read` 打开。
 >
-> **本项目现状**：`metadata.yaml` 目前没有 `views` 声明（插件没有 `views/` 页面）；「views 与页面显示名」一节在新增视图时适用。
+> **本项目现状**：`metadata.yaml` 已声明 `views: netdisk`（页面目录 `views/netdisk/`）；新增页面时按本页规则补声明。
 
 ---
 
