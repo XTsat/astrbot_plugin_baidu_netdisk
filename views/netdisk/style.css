@@ -608,14 +608,43 @@ button {
 }
 
 .task-body {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
+}
+
+.task-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.task-line--head {
+  align-items: flex-start;
+}
+
+.task-line--meta {
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.task-line--foot {
+  min-height: 14px;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .task-title {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -638,14 +667,14 @@ button {
 }
 
 .task-meta {
-  margin-top: 3px;
+  margin: 0;
   color: var(--muted);
   font-size: 12px;
 }
 
 .progress {
   height: 6px;
-  margin-top: 8px;
+  margin-top: 2px;
   border-radius: 999px;
   background: var(--bg);
   overflow: hidden;
@@ -669,16 +698,12 @@ button {
   100% { transform: translateX(320%); }
 }
 
-.task-side {
-  flex: 0 0 auto;
-  min-width: 92px;
-  text-align: right;
-}
-
 .task-percent {
-  font-size: 16px;
-  font-weight: 700;
+  flex: 0 0 auto;
   color: var(--brand-deep);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
 }
 
 [data-theme="dark"] .task-percent {
@@ -686,10 +711,15 @@ button {
 }
 
 .task-speed {
-  margin-top: 2px;
+  flex: 0 0 auto;
   color: var(--brand-deep);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
+}
+
+.task-eta {
+  flex: 0 0 auto;
+  color: var(--muted);
 }
 
 [data-theme="dark"] .task-speed {
@@ -1087,6 +1117,14 @@ button.file-row {
 }
 
 @media (max-width: 560px) {
+  .task-line {
+    gap: 8px;
+  }
+
+  .task-percent {
+    font-size: 16px;
+  }
+
   .brand-sub,
   .topbar-status .pill--quiet {
     display: none;

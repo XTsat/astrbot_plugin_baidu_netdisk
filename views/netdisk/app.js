@@ -453,43 +453,39 @@ function renderActive(tasks) {
     const speed = Number(task.speed) || 0;
     const speedReady = Boolean(task.speed_ready) || speed > 0;
     const eta = Number(task.eta) || 0;
-    const etaText = eta > 0 ? ` · 剩余 ${formatElapsed(eta)}` : "";
     const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
     const active = task.phase === "下载中";
-    const speedText = speed > 0 ? ` · ${formatSize(speed)}/s` : "";
     const hasPercent = active && total > 0 && percent > 0;
     const progressClass = hasPercent ? "" : " is-pending";
     const width = hasPercent ? percent : 0;
-    let side = `<div class="task-percent">—</div><div class="task-size">${escapeHtml(task.phase || "")}</div>`;
-    if (active && total > 0) {
-      const speedLine = speed > 0
-        ? `<div class="task-speed">${escapeHtml(formatSize(speed))}/s</div>`
-        : (speedReady
-          ? `<div class="task-speed">0 B/s</div>`
-          : `<div class="task-speed is-idle">测速中…</div>`);
-      side = `<div class="task-percent">${percent.toFixed(1)}%</div>
-         <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}${escapeHtml(etaText)}</div>${speedLine}`;
-    } else if (active && current > 0) {
-      const speedLine = speed > 0
-        ? `<div class="task-speed">${escapeHtml(formatSize(speed))}/s</div>`
-        : (speedReady
-          ? `<div class="task-speed">0 B/s</div>`
-          : `<div class="task-speed is-idle">测速中…</div>`);
-      side = `<div class="task-percent">${escapeHtml(formatSize(current))}</div>
-         <div class="task-size">已下载</div>${speedLine}`;
-    }
+    const percentText = active && total > 0 ? `${percent.toFixed(1)}%` : "—";
+    const speedText = speed > 0
+      ? `${formatSize(speed)}/s`
+      : (speedReady ? "0 B/s" : "测速中…");
+    const sizeText = total > 0
+      ? `${formatSize(current)} / ${formatSize(total)}`
+      : (current > 0 ? `已下载 ${formatSize(current)}` : "");
+    const etaText = eta > 0 ? `剩余 ${formatElapsed(eta)}` : "";
     return `
       <div class="task">
         <div class="task-icon" aria-hidden="true">${taskIcon(task.phase)}</div>
         <div class="task-body">
-          <div class="task-title">
-            <span>${escapeHtml(task.label)}</span>
-            ${task.uid ? `<span class="task-uid">${escapeHtml(task.uid)}</span>` : ""}
+          <div class="task-line task-line--head">
+            <div class="task-title">
+              <span>${escapeHtml(task.label)}</span>
+              ${task.uid ? `<span class="task-uid">${escapeHtml(task.uid)}</span>` : ""}
+            </div>
+            <div class="task-percent">${escapeHtml(percentText)}</div>
           </div>
-          <div class="task-meta">${escapeHtml(task.phase || "下载中")} · 已用时 ${escapeHtml(formatElapsed(task.elapsed))}</div>
+          <div class="task-line task-line--meta">
+            <div class="task-meta">${escapeHtml(task.phase || "下载中")} · 已用时 ${escapeHtml(formatElapsed(task.elapsed))}${etaText ? ` · ${escapeHtml(etaText)}` : ""}</div>
+            ${active ? `<div class="task-speed">${escapeHtml(speedText)}</div>` : ""}
+          </div>
           <div class="progress${progressClass}"><span style="width:${width}%"></span></div>
+          <div class="task-line task-line--foot">
+            <div class="task-size">${escapeHtml(sizeText)}</div>
+          </div>
         </div>
-        <div class="task-side">${side}</div>
       </div>`;
   }).join("");
 }
