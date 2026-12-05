@@ -100,6 +100,8 @@ class BaiduNetdiskPlugin(Star):
         self._share_cache = {}
         # 下载去重锁：dl_key -> 发起用户，同时用于判断「该用户是否有下载进行中」
         self._active_downloads = {}
+        # 下载状态查询：dl_key -> {uid, label, phase, started, fname, total}，/pan status 读取
+        self._download_status: dict[str, dict] = {}
         # 用户级串行锁：同一用户的两个下载任务不能同时跑（共用同一个转存目录，
         # 并发时会把对方的文件算进本次结果、也会互相踩转存目录）
         self._user_locks = {}
@@ -268,9 +270,11 @@ class BaiduNetdiskPlugin(Star):
                 return "", pwd, uid, blocked, cached
         return surl, pwd, uid, "", cached
 
-    async def _begin_download(self, uid: str, dl_key: str) -> tuple[_DownloadGuard, bool]:
+    async def _begin_download(self, uid: str, dl_key: str, label: str = "") -> tuple[_DownloadGuard, bool]:
         """占住该用户的串行锁与全局下载通道，并登记去重键；返回 (守卫, 本次是否排队)。
 
+        label 是 /pan status 显示的任务名；后台任务受理时已登记过同键状态时复用该条，
+        保留原 started，让「已用时」从受理那一刻算起。
         锁与通道都要活到 worker 真正结束，所以释放交给 _DownloadGuard（见其类注释）；
         同一去重键已有在途任务时抛 _DuplicateDownloadError。"""
         if dl_key in self._active_downloads:
@@ -280,6 +284,22 @@ class BaiduNetdiskPlugin(Star):
         sem = _get_download_semaphore()
         queued = state.active_download_slots >= _MAX_CONCURRENT_DOWNLOADS
         state.active_download_slots += 1
+        entry = self._download_status.get(dl_key)
+        if entry is None:
+            self._download_status[dl_key] = {
+                "uid": uid,
+                "label": label or "下载任务",
+                "phase": "排队中",
+                "started": time.monotonic(),
+                "fname": "",
+                "total": 0,
+            }
+        else:
+            # 后台任务在受理时已登记过（保留 started，让「已用时」从受理算起）
+            entry["uid"] = uid
+            entry["phase"] = "排队中"
+            if label:
+                entry["label"] = label
         got_lock = got_sem = False
         try:
             await lock.acquire()
@@ -289,12 +309,16 @@ class BaiduNetdiskPlugin(Star):
         except BaseException:
             # 排队期间被取消：worker 还没启动，这里必须立刻归还，否则计数与通道永久泄漏
             self._active_downloads.pop(dl_key, None)
+            self._download_status.pop(dl_key, None)
             state.active_download_slots -= 1
             if got_sem:
                 sem.release()
             if got_lock:
                 lock.release()
             raise
+        entry = self._download_status.get(dl_key)
+        if entry is not None:
+            entry["phase"] = "转存中"
         released = False
 
         def _release() -> None:
@@ -303,6 +327,7 @@ class BaiduNetdiskPlugin(Star):
                 return  # 幂等：abandon 与 worker 结束回调都可能在取消路径上被触发
             released = True
             self._active_downloads.pop(dl_key, None)
+            self._download_status.pop(dl_key, None)
             _release_download_slot(sem)
             lock.release()
 
@@ -470,7 +495,7 @@ class BaiduNetdiskPlugin(Star):
         await self._deliver_download_result(event, payload, share_url, label)
 
     def _spawn_background_job(self, coro: Coroutine[object, object, None], dl_key: str = "",
-                              claim_uid: str = "") -> None:
+                              claim_uid: str = "", label: str = "") -> None:
         """把耗时的转存/下载/发送丢进独立任务执行，并持有引用避免被 GC。
 
         LLM 工具的调用栈受框架 tool_call_timeout（默认 120 秒）约束，而一次转存加下载
@@ -479,9 +504,20 @@ class BaiduNetdiskPlugin(Star):
         dl_key: 非空时登记「待执行」并在任务结束时注销——新建任务要等事件循环下一次调度才
         会跑到 _begin_download，同一轮对话里的第二次工具调用必须能立刻看到它，否则会重复受理。
         claim_uid: 非空时在任务生命周期内占住该用户的「切链窗口」：受理之后、下载登记之前
-        用户若查看了别的链接，缓存就被换掉，任务只能报错（先是「已受理」再是「链接已切换」）。"""
+        用户若查看了别的链接，缓存就被换掉，任务只能报错（先是「已受理」再是「链接已切换」）。
+        label: /pan status 显示的任务名（文件夹路径或「全部文件」），受理即登记。"""
         if dl_key:
             self._pending_jobs.add(dl_key)
+            if claim_uid:
+                # 受理即登记，避免「已开始」之后、_begin_download 之前的窗口里 /pan status 查不到
+                self._download_status[dl_key] = {
+                    "uid": claim_uid,
+                    "label": label or "处理中",
+                    "phase": "处理中",
+                    "started": time.monotonic(),
+                    "fname": "",
+                    "total": 0,
+                }
         if claim_uid:
             self._switch_claims.add(claim_uid)
         try:
@@ -490,6 +526,7 @@ class BaiduNetdiskPlugin(Star):
             # 任务没建起来就注销，否则这些键会永远占着，之后同样的请求全被当成「正在下载中」
             if dl_key:
                 self._pending_jobs.discard(dl_key)
+                self._download_status.pop(dl_key, None)
             if claim_uid:
                 self._switch_claims.discard(claim_uid)
             raise
@@ -499,6 +536,7 @@ class BaiduNetdiskPlugin(Star):
             self._background_tasks.discard(t)
             if dl_key:
                 self._pending_jobs.discard(dl_key)
+                self._download_status.pop(dl_key, None)
             if claim_uid:
                 self._switch_claims.discard(claim_uid)
             if not t.cancelled():
@@ -509,20 +547,74 @@ class BaiduNetdiskPlugin(Star):
         task.add_done_callback(_on_done)
 
     async def _watch_download_progress(self, event: AstrMessageEvent, dl_future: asyncio.Future,
-                                       prog_q: "queue.Queue") -> None:
-        """后台任务里转发下载进度与错误消息，直到下载任务结束。"""
+                                       prog_q: "queue.Queue", dl_key: str) -> None:
+        """后台任务里转发下载进度与错误消息，直到下载任务结束。
+
+        只有开启「下载时显示进度和速度」时才往会话发文本；无论是否开启都更新
+        _download_status，保证默认配置下 /pan status 也能按本地文件大小算百分比。"""
         file_info = None
+        # 下载线程刚启动时可能还没把 _info（文件名/大小）放进队列：先等 1 秒再进循环，
+        # 否则要等一个上报间隔（默认 30 秒）才拿到，/pan status 的百分比会空半天
+        await self._interruptible_sleep(dl_future, 1)
         while not dl_future.done():
             file_info, text = _next_progress(prog_q, file_info)
-            if text is not None:
+            if file_info:
+                self._note_download_progress(dl_key, file_info)
+            if text is not None and self._progress_enabled:
                 await event.send(event.plain_result(text))
             if file_info and not dl_future.done():
                 fname, total = file_info
                 current = _get_local_file_size(fname)
-                if current > 0 and total > 0:
+                if current > 0 and total > 0 and self._progress_enabled:
                     pct = min(current / total * 100, 99.9)
                     await event.send(event.plain_result(f"⏬ 下载中: {pct:.1f}%"))
             await self._interruptible_sleep(dl_future, self._progress_interval)
+
+    def _set_download_phase(self, dl_key: str, phase: str) -> None:
+        """更新 /pan status 显示的阶段；任务已被回收时静默忽略。"""
+        entry = self._download_status.get(dl_key)
+        if entry is not None:
+            entry["phase"] = phase
+
+    def _note_download_progress(self, dl_key: str, file_info: tuple) -> None:
+        """记录下载文件名与云端总大小，供 /pan status 实时按本地文件大小算百分比。"""
+        entry = self._download_status.get(dl_key)
+        if entry is not None and file_info:
+            entry["fname"], entry["total"] = file_info
+
+    def _render_download_status(self, uid: str) -> str:
+        """拼出该用户进行中下载的状态文本（只读本地大小，不阻塞事件循环）。"""
+        items = sorted(
+            ((k, v) for k, v in self._download_status.items() if v.get("uid") == uid),
+            key=lambda kv: kv[1].get("started", 0.0),
+        )
+        if not items:
+            return "📭 当前没有进行中的下载或转存任务。\n💡 发起后可随时用 /pan status 查看进度；单文件有百分比，文件夹只显示阶段与耗时。"
+        lines = [f"📥 进行中的任务（{len(items)} 个）："]
+        for idx, (_key, info) in enumerate(items, 1):
+            elapsed = max(0, int(time.monotonic() - float(info.get("started") or 0.0)))
+            if elapsed >= 3600:
+                used = f"{elapsed // 3600}h{elapsed % 3600 // 60}m"
+            elif elapsed >= 60:
+                used = f"{elapsed // 60}m{elapsed % 60}s"
+            else:
+                used = f"{elapsed}s"
+            seg = [f"{idx}. {info.get('label') or '下载任务'}",
+                   f"{info.get('phase') or '下载中'}", f"已用时 {used}"]
+            fname = str(info.get("fname") or "")
+            total = int(info.get("total") or 0)
+            if fname and info.get("phase") == "下载中":
+                current = _get_local_file_size(fname)
+                if total > 0 and current > 0:
+                    pct = min(current / total * 100, 100.0)
+                    seg.append(f"{pct:.1f}%（{_format_size(str(current))} / {_format_size(str(total))}）")
+                elif current > 0:
+                    seg.append(f"已下载 {_format_size(str(current))}")
+                else:
+                    seg.append("正在获取文件大小…")
+            lines.append(" · ".join(seg))
+        lines.append("💡 百分比按本地文件大小 / 云端文件大小估算；文件夹下载不统计百分比。")
+        return "\n".join(lines)
 
     def _is_plugin_admin(self, event: AstrMessageEvent) -> bool:
         """机器人管理员，或配置在「插件管理员」里的用户。
@@ -803,7 +895,7 @@ class BaiduNetdiskPlugin(Star):
         # 交给后台任务执行，结果由它自己发给用户（详见 _spawn_background_job）
         self._spawn_background_job(self._job_download_and_send(
             event, uid, dl_key, folder_path, surl, pwd, cached["surl"] if not surl else "",
-            switch_checked=True), dl_key, uid)
+            switch_checked=True), dl_key, uid, folder_path or "全部文件")
         return (f"已受理「{folder_path}」的下载，正在后台转存并下载，完成后会把文件直接发到这里"
                 f"（若前面已有下载任务，会先排队）。请告知用户已开始，不要重复调用本工具。")
 
@@ -832,7 +924,7 @@ class BaiduNetdiskPlugin(Star):
         # 与 pan_download_dir 同样的理由：实际工作在后台任务里跑，避免被工具超时掐断
         self._spawn_background_job(self._job_download_and_send(
             event, uid, dl_key, "", surl, pwd, cached["surl"] if not surl else "",
-            switch_checked=True), dl_key, uid)
+            switch_checked=True), dl_key, uid, "全部文件")
         return ("已受理「下载全部文件」，正在后台转存并下载，完成后会把文件直接发到这里"
                 "（若前面已有下载任务，会先排队）。请告知用户已开始，不要重复调用本工具。")
 
@@ -868,7 +960,7 @@ class BaiduNetdiskPlugin(Star):
             return "⏳ 该转存正在进行中，请稍候..."
         self._spawn_background_job(self._job_transfer(
             event, uid, path, surl, pwd, cached["surl"] if not surl else "",
-            switch_checked=True), transfer_key, uid)
+            switch_checked=True), transfer_key, uid, path or "全部文件")
         target = f"「{path}」" if path else "分享全部内容"
         return (f"已受理{target}的转存，完成后会把转存结果直接发给用户。"
                 "请告知用户已开始，不要重复调用本工具，也不要自己编造转存结果。")
@@ -926,7 +1018,7 @@ class BaiduNetdiskPlugin(Star):
             whole_share = not folder_path
             label = folder_path or "全部文件"
             try:
-                guard, queued = await self._begin_download(uid, dl_key)
+                guard, queued = await self._begin_download(uid, dl_key, label)
             except _DuplicateDownloadError:
                 logger.warning(f"[baidu_netdisk] ⚠️ 重复下载请求已忽略: {dl_key}")
                 await self._notify_user(event, _MSG_BUSY)
@@ -947,12 +1039,12 @@ class BaiduNetdiskPlugin(Star):
                         event,
                         f"⏳ 当前下载任务已满（上限 {_MAX_CONCURRENT_DOWNLOADS} 个），"
                         "本次已排队，前面的任务结束后自动开始...")
-                prog_q = queue.Queue() if self._progress_enabled else None
+                self._set_download_phase(dl_key, "下载中")
+                prog_q = queue.Queue()
                 dl_future = guard.start(
                     download_from_cloud, tr.get("name", ""), self._get_max_mb(), prog_q,
                     self._cloud_dir_for(uid), _user_bucket(uid))
-                if prog_q:
-                    await self._watch_download_progress(event, dl_future, prog_q)
+                await self._watch_download_progress(event, dl_future, prog_q, dl_key)
                 dl = await dl_future
                 if "error" in dl:
                     await self._notify_user(event, f"❌ {dl['error']}")
@@ -1271,6 +1363,7 @@ class BaiduNetdiskPlugin(Star):
                 "/pan <链接> [密码]  查看目录树（每项带序号）",
                 "💡 可直接粘贴整段分享文案（含“链接:”与“提取码:”），自动识别链接与提取码",
                 "/pan look  重新查看目录树（序号不变）",
+                "/pan status  查看自己进行中的下载进度（百分比按本地文件大小估算）",
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
                 "/pan download <链接> [密码]  解析后自动下载整个分享",
@@ -1390,6 +1483,10 @@ class BaiduNetdiskPlugin(Star):
                 yield event.plain_result("请先使用 /pan <链接> [密码] 查看目录")
             return
 
+        if parts[0].lower() == "status":
+            yield event.plain_result(self._render_download_status(uid))
+            return
+
         # 与上面的权限门保持同样的大小写处理，否则 /pan LOGIN 会绕过分发被当成分享链接解析
         if parts[0].lower() == "login":
             async for r in self._login_dispatch(event, parts):
@@ -1422,7 +1519,7 @@ class BaiduNetdiskPlugin(Star):
                 # 解析完交给后台任务下载（与 AI 工具 pan_download_all 同一条链路）：
                 # 命令本身不阻塞到下载结束，任务完成/失败会把结果直接发到当前会话
                 self._spawn_background_job(self._job_download_and_send(
-                    event, uid, dl_key, "", "", one_shot_pwd, one_shot_surl), dl_key, uid)
+                    event, uid, dl_key, "", "", one_shot_pwd, one_shot_surl), dl_key, uid, "全部文件")
                 yield event.plain_result(
                     "✅ 已解析分享并开始下载全部内容（目录树已缓存，可用 /pan look 查看）。"
                     "若前面已有下载任务，本次会先排队；完成后把文件直接发到这里")
@@ -1449,7 +1546,7 @@ class BaiduNetdiskPlugin(Star):
             # 同一用户的下载串行执行 + 全局并发上限：锁、通道、去重键都由 worker 结束时释放，
             # 本协程被取消（插件重载、框架关闭命令生成器）也不会提前放锁（见 _DownloadGuard）
             try:
-                guard, queued = await self._begin_download(uid, dl_key)
+                guard, queued = await self._begin_download(uid, dl_key, dl_path)
             except _DuplicateDownloadError:
                 logger.warning(f"[baidu_netdisk] ⚠️ on_pan: duplicate download blocked: {dl_key}")
                 yield event.plain_result(_MSG_BUSY)
@@ -1465,7 +1562,8 @@ class BaiduNetdiskPlugin(Star):
                 # 自动识别类型（目录树已给出 is_dir）：下载前先告知用户是文件夹还是文件
                 kind = "文件夹" if tr.get("is_dir") else "文件"
                 yield event.plain_result(f"⏳ 正在下载{kind}: {dl_path} ...")
-                prog_q = queue.Queue() if self._progress_enabled else None
+                self._set_download_phase(dl_key, "下载中")
+                prog_q = queue.Queue()
                 if queued:
                     yield event.plain_result(
                         f"⏳ 当前下载任务已满（上限 {_MAX_CONCURRENT_DOWNLOADS} 个），"
@@ -1485,48 +1583,54 @@ class BaiduNetdiskPlugin(Star):
                         event, guard, consumed, share_url, dl_path)
 
                 dl_future.add_done_callback(_fallback_delivery)
-                if prog_q:
-                    file_info = None
-                    _last_prog_size = None
-                    _last_prog_time = None
-                    while not dl_future.done():
-                        file_info, text = _next_progress(prog_q, file_info)
-                        if text is not None:
-                            yield event.plain_result(text)
-                        # 监控本地文件大小
-                        if file_info and not dl_future.done():
-                            fname, total = file_info
-                            current = _get_local_file_size(fname)
-                            # 如果 total==0 但本地文件有大小，用本地文件大小作为 total
-                            if total <= 0 and current > 0:
-                                total = current
-                                file_info = (fname, total)
-                            if current > 0 and total > 0:
-                                now = time.time()
-                                if _last_prog_time is None or now - _last_prog_time >= 1.0:
-                                    if _last_prog_size is not None and _last_prog_time is not None:
-                                        dt = now - _last_prog_time
-                                        if dt > 0:
-                                            speed_bps = (current - _last_prog_size) / dt
-                                            speed_str = f"{speed_bps/1024/1024:.2f} MB/s" if speed_bps >= 1024*1024 else f"{speed_bps/1024:.1f} KB/s"
-                                            remain = (total - current) / speed_bps if speed_bps > 0 else 0
-                                            if remain >= 3600:
-                                                eta = f"{remain/3600:.1f}h"
-                                            elif remain >= 60:
-                                                eta = f"{remain/60:.1f}m"
-                                            else:
-                                                eta = f"{remain:.0f}s"
-                                            _last_prog_size = current
-                                            _last_prog_time = now
-                                            pct = min(current / total * 100, 100.0)
-                                            yield event.plain_result(f"⏬ {pct:.1f}%  {speed_str}  ETA {eta}")
-                                            if current >= total:
-                                                yield event.plain_result("✅ 下载完成，正在发送...")
-                                                break
-                                    else:
+                # 先给下载线程 1 秒把 _info 放进队列（理由同 _watch_download_progress）
+                await self._interruptible_sleep(dl_future, 1)
+                file_info = None
+                _last_prog_size = None
+                _last_prog_time = None
+                while not dl_future.done():
+                    file_info, text = _next_progress(prog_q, file_info)
+                    if file_info:
+                        self._note_download_progress(dl_key, file_info)
+                    if text is not None and self._progress_enabled:
+                        yield event.plain_result(text)
+                    # 监控本地文件大小：进度消息只在开启时发送，状态查询始终更新
+                    if file_info and not dl_future.done():
+                        fname, total = file_info
+                        current = _get_local_file_size(fname)
+                        # 如果 total==0 但本地文件有大小，用本地文件大小作为 total
+                        if total <= 0 and current > 0:
+                            total = current
+                            file_info = (fname, total)
+                            self._note_download_progress(dl_key, file_info)
+                        if current > 0 and total > 0:
+                            now = time.time()
+                            if _last_prog_time is None or now - _last_prog_time >= 1.0:
+                                if _last_prog_size is not None and _last_prog_time is not None:
+                                    dt = now - _last_prog_time
+                                    if dt > 0:
+                                        speed_bps = (current - _last_prog_size) / dt
+                                        speed_str = f"{speed_bps/1024/1024:.2f} MB/s" if speed_bps >= 1024*1024 else f"{speed_bps/1024:.1f} KB/s"
+                                        remain = (total - current) / speed_bps if speed_bps > 0 else 0
+                                        if remain >= 3600:
+                                            eta = f"{remain/3600:.1f}h"
+                                        elif remain >= 60:
+                                            eta = f"{remain/60:.1f}m"
+                                        else:
+                                            eta = f"{remain:.0f}s"
                                         _last_prog_size = current
                                         _last_prog_time = now
-                        await self._interruptible_sleep(dl_future, self._progress_interval)
+                                        pct = min(current / total * 100, 100.0)
+                                        if self._progress_enabled:
+                                            yield event.plain_result(f"⏬ {pct:.1f}%  {speed_str}  ETA {eta}")
+                                        if current >= total:
+                                            if self._progress_enabled:
+                                                yield event.plain_result("✅ 下载完成，正在发送...")
+                                            break
+                                else:
+                                    _last_prog_size = current
+                                    _last_prog_time = now
+                    await self._interruptible_sleep(dl_future, self._progress_interval)
                 dl = await dl_future
                 consumed["by_command"] = True  # 命令自己会发送，兜底补发到此为止
                 logger.info(f"[baidu_netdisk] on_pan down: download complete, dl={dl}")
