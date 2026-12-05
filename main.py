@@ -29,7 +29,7 @@ from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DI
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, migrate_flat_config
-from .utils.bpcs import _init_bpcs, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
+from .utils.bpcs import _first_bpcs_user, _init_bpcs, _load_bpcs_config, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
 from .utils.fs import _notice_queue, _notice_take, _schedule_local_cleanup, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
 from .utils.link import parse_share_link
@@ -582,13 +582,19 @@ class BaiduNetdiskPlugin(Star):
         if entry is not None and file_info:
             entry["fname"], entry["total"] = file_info
 
-    def _render_download_status(self, uid: str) -> str:
-        """拼出该用户进行中下载的状态文本（只读本地大小，不阻塞事件循环）。"""
-        items = sorted(
-            ((k, v) for k, v in self._download_status.items() if v.get("uid") == uid),
-            key=lambda kv: kv[1].get("started", 0.0),
-        )
+    def _render_download_status(self, uid: str = "", show_all: bool = False) -> str:
+        """拼出下载状态文本（show_all=True 时为全部用户，仅管理员命令/工具调用）。"""
+        if show_all:
+            items = sorted(self._download_status.items(),
+                           key=lambda kv: kv[1].get("started", 0.0))
+        else:
+            items = sorted(
+                ((k, v) for k, v in self._download_status.items() if v.get("uid") == uid),
+                key=lambda kv: kv[1].get("started", 0.0),
+            )
         if not items:
+            if show_all:
+                return "📭 当前没有任何进行中的下载或转存任务。"
             return "📭 当前没有进行中的下载或转存任务。\n💡 发起后可随时用 /pan status 查看进度；单文件有百分比，文件夹只显示阶段与耗时。"
         lines = [f"📥 进行中的任务（{len(items)} 个）："]
         for idx, (_key, info) in enumerate(items, 1):
@@ -599,7 +605,10 @@ class BaiduNetdiskPlugin(Star):
                 used = f"{elapsed // 60}m{elapsed % 60}s"
             else:
                 used = f"{elapsed}s"
-            seg = [f"{idx}. {info.get('label') or '下载任务'}",
+            label = info.get("label") or "下载任务"
+            if show_all:
+                label = f"[{info.get('uid') or '?'}] {label}"
+            seg = [f"{idx}. {label}",
                    f"{info.get('phase') or '下载中'}", f"已用时 {used}"]
             fname = str(info.get("fname") or "")
             total = int(info.get("total") or 0)
@@ -782,6 +791,40 @@ class BaiduNetdiskPlugin(Star):
             return ""
         return (f"❌ {_BPCS_EXE_NAME} 自动下载失败：{state.auto_dl_last_error or '未知原因'}。\n"
                 "💡 稍后重试即可；管理员也可执行 /pan pcs 立即重试，或 /pan pcs <加速镜像地址> 换源下载。")
+
+    def _login_state_text(self, show_account: bool) -> str:
+        """登录状态文案；show_account=False 时只说已/未登录，不暴露账号标识。"""
+        if not _ensure_bpcs_exe():
+            return f"{_BPCS_EXE_NAME} 未安装或不可用；首次登录 / 下载时会自动安装"
+        if not _init_bpcs():
+            return "百度网盘当前未登录；管理员可用 /pan login qr 扫码登录"
+        if not show_account:
+            return "百度网盘已登录"
+        user = _first_bpcs_user(_load_bpcs_config(quiet=True) or {})
+        uid = str(user.get("uid") or "")
+        name = str(user.get("name") or "")
+        return f"百度网盘已登录（uid={uid or '未知'}，账号名={name or '未知'}）"
+
+    async def _job_login_flow(self, event: AstrMessageEvent, parts: list[str]) -> None:
+        """后台执行登录流程（扫码等可能持续较久），把流程消息直接发给用户。"""
+        try:
+            async for result in self._login_dispatch(event, parts):
+                await event.send(result)
+        except Exception as e:
+            logger.error(f"[baidu_netdisk] ❌ 登录流程异常: {e}")
+            await self._notify_user(event, f"❌ 登录流程异常: {e}")
+
+    async def _job_bpcs_update(self, event: AstrMessageEvent) -> None:
+        """后台安装/更新 BaiduPCS-Go（/pan pcs 与 AI 工具共用）。"""
+        state.auto_dl_failed = False  # 手动更新即重试，清掉自动下载失败冷却
+        await self._notify_user(event, "⏳ 正在下载/更新 BaiduPCS-Go...")
+        result = await asyncio.to_thread(_download_github_exe, None, 3, True,
+                                         self._allow_insecure_tls())
+        if "ok" in result:
+            via = f"（via 加速镜像 {result['via']}）" if result.get("via") else ""
+            await self._notify_user(event, f"✅ BaiduPCS-Go 下载成功{via}！" + _digest_note(result))
+        else:
+            await self._notify_user(event, f"❌ BaiduPCS-Go 下载失败: {result.get('error', '未知错误')}")
 
     def _get_zip_max_mb(self) -> int:
         """文件夹打包 zip 的体积上限（MB），0 = 不限制。"""
@@ -1139,15 +1182,20 @@ class BaiduNetdiskPlugin(Star):
                 "任务在后台排队执行，完成后把文件直接发给用户；请告知用户已开始，不要重复调用。")
 
     @filter.llm_tool(name="pan_status")
-    async def pan_status(self, event: AstrMessageEvent) -> str:
-        """查询自己当前正在进行的下载 / 转存任务进度。
+    async def pan_status(self, event: AstrMessageEvent, all_users: bool = False) -> str:
+        """查询下载 / 转存任务进度。
 
-        用户问“下到哪了”“下载进度多少”“还要多久”时调用。返回每个任务的阶段与已用时；
-        单文件还有百分比、已下载 / 总大小。没有任务时返回「当前没有进行中的任务」。
+        默认只查调用者自己的任务；all_users=true 时查全部用户（仅管理员可用）。
+        单文件有百分比与已下载 / 总大小，文件夹与排队任务显示阶段和已用时。
+
+        Args:
+            all_users(boolean): 是否查看全部用户的任务（仅管理员可用），默认 false
         """
         if self._is_blacklisted(event):
             return _MSG_BLACKLISTED
-        return self._render_download_status(event.get_sender_id())
+        if all_users and not self._is_plugin_admin(event):
+            return "⛔ 只有管理员可以查看全部任务"
+        return self._render_download_status(event.get_sender_id(), all_users)
 
     @filter.llm_tool(name="pan_help")
     async def pan_help(self, event: AstrMessageEvent) -> str:
@@ -1165,6 +1213,82 @@ class BaiduNetdiskPlugin(Star):
             "- 进度：说「下到哪了」（pan_status）\n"
             "对应命令：/pan <链接>、/pan down <序号或路径>、/pan pick <描述>、/pan status"
         )
+
+    @filter.llm_tool(name="pan_login_status")
+    async def pan_login_status(self, event: AstrMessageEvent) -> str:
+        """查询百度网盘账号当前是否已登录。
+
+        用户问“登录了吗”“现在用的是哪个网盘账号”时调用。管理员会看到账号名，普通用户只看到已/未登录。
+        """
+        if self._is_blacklisted(event):
+            return _MSG_BLACKLISTED
+        return self._login_state_text(self._is_plugin_admin(event))
+
+    @filter.llm_tool(name="pan_login")
+    async def pan_login(self, event: AstrMessageEvent, action: str) -> str:
+        """登录或退出百度网盘账号（仅管理员；账号为全群共用）。
+
+        action 只支持 qr（扫码登录）与 logout（退出登录）。账密 / BDUSS / Cookie
+        登录请让用户用 /pan login 命令，避免凭证经过模型与聊天记录。
+
+        Args:
+            action(string): qr（扫码登录）或 logout（退出登录）
+        """
+        if self._is_blacklisted(event):
+            return _MSG_BLACKLISTED
+        if not self._is_plugin_admin(event):
+            return "⛔ 登录/退出仅管理员可用（该操作会影响全群共用的百度账号）"
+        act = action.strip().lower()
+        if act in ("qr", "qrcode", "扫码"):
+            if not _ensure_bpcs_exe():
+                install_err = await self._ensure_bpcs_ready()
+                if install_err:
+                    return install_err
+            self._spawn_background_job(self._job_login_flow(event, ["login", "1"]))
+            return "已发起扫码登录：二维码和后续提示会直接发到当前会话，请扫码确认。"
+        if act in ("logout", "out", "退出"):
+            async for result in self._login_dispatch(event, ["login", "0"]):
+                await event.send(result)
+            return "已执行退出登录，结果见上方消息。"
+        return ("action 只支持 qr（扫码登录）或 logout（退出登录）；"
+                "账密 / BDUSS / Cookie 登录请用 /pan login 命令")
+
+    @filter.llm_tool(name="pan_pcs")
+    async def pan_pcs(self, event: AstrMessageEvent, action: str = "update", mirror: str = "") -> str:
+        """安装 / 更新百度网盘下载工具 BaiduPCS-Go（仅管理员）。
+
+        action=update 下载或更新工具；action=off 清除已保存的加速代理；
+        action=mirror 指定加速镜像后再下载/更新（镜像地址填在 mirror）。
+
+        Args:
+            action(string): update（安装/更新）、off（清除加速代理）或 mirror（指定镜像并更新）
+            mirror(string): action=mirror 时的加速镜像地址，如 https://gh-proxy.org/
+        """
+        if self._is_blacklisted(event):
+            return _MSG_BLACKLISTED
+        if not self._is_plugin_admin(event):
+            return "⛔ 工具安装/更新仅管理员可用（会下载并替换机器人本地程序）"
+        act = action.strip().lower()
+        if act in ("update", "install", "更新", "安装"):
+            self._spawn_background_job(self._job_bpcs_update(event))
+            return "已开始下载/更新 BaiduPCS-Go，完成后会通知。"
+        if act in ("off", "clear", "清除"):
+            state.github_proxy = ""
+            try:
+                os.remove(_GITHUB_PROXY_FILE)
+            except OSError:
+                pass
+            return "已清除已保存的加速代理，回到自动挑选加速镜像的下载方式。"
+        if act in ("mirror", "镜像"):
+            target = mirror.strip()
+            if not target:
+                return "action=mirror 时需要同时提供 mirror 参数（如 https://gh-proxy.org/）"
+            set_err = _set_github_proxy(target)
+            if set_err:
+                return f"❌ {set_err}"
+            self._spawn_background_job(self._job_bpcs_update(event))
+            return f"已保存加速镜像 {target}，并开始下载/更新 BaiduPCS-Go，完成后会通知。"
+        return "action 只支持 update（安装/更新）、off（清除加速代理）或 mirror（指定镜像并更新）"
 
     async def _resolve_job_link(self, event: AstrMessageEvent, uid: str, link: str, pwd: str,
                                 cached_surl: str, switch_checked: bool) -> str | None:
@@ -1577,6 +1701,7 @@ class BaiduNetdiskPlugin(Star):
                 "💡 可直接粘贴整段分享文案（含“链接:”与“提取码:”），自动识别链接与提取码",
                 "/pan look  重新查看目录树（序号不变）",
                 "/pan status  查看自己进行中的下载进度（百分比按本地文件大小估算）",
+                "/pan status all  管理员查看所有用户的下载 / 转存任务",
                 "/pan pick <描述>  让模型从目录里按描述挑选并下载，如 /pan pick 下载所有 PDF",
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
@@ -1683,7 +1808,11 @@ class BaiduNetdiskPlugin(Star):
             return
 
         if parts[0].lower() == "status":
-            yield event.plain_result(self._render_download_status(uid))
+            show_all = len(parts) > 1 and parts[1].lower() in ("all", "全部")
+            if show_all and not self._is_plugin_admin(event):
+                yield event.plain_result("⛔ 只有管理员可以查看全部任务；普通用户只能看自己的进度（/pan status）")
+                return
+            yield event.plain_result(self._render_download_status(uid, show_all))
             return
 
         # 与上面的权限门保持同样的大小写处理，否则 /pan LOGIN 会绕过分发被当成分享链接解析
