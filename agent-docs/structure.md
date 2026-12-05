@@ -20,6 +20,7 @@
 | `.gitignore` | 可选 | Git 忽略规则 |
 | `.astrbot-plugin/` | 可选 | i18n 目录（`i18n/<locale>.json`） |
 | `views/` | 可选 | WebUI 视图（原生 JS + bridge，见 [`views.md`](views.md)） |
+| `agent-docs/` | ✅ | **模板细则页**（随模板复制而来，不是项目文档）；项目自己的额外文档另放 `docs/` |
 
 ## 项目结构
 
@@ -97,7 +98,8 @@ astrbot_plugin_baidu_netdisk/
 ├── logo.png                # 插件图标（256×256）
 ├── requirements.txt        # 运行时依赖（requests>=2.28）
 ├── AGENTS.md               # 本文件
-├── docs/                   # AGENTS.md 的细则页
+├── agent-docs/             # AGENTS.md 的模板细则页（本目录已迁走；项目自有文档另放 docs/）
+├── docs/                   # 项目自己的文档（当前仅 research/ 调研笔记）
 └── .gitignore
 ```
 
@@ -140,4 +142,4 @@ astrbot_plugin_baidu_netdisk/
 4. **日志前缀为 `[baidu_netdisk]`**：本项目统一使用该前缀，不是模板占位符 `[{PLUGIN_NAME}]` 的字面量。
 5. **外部依赖 BaiduPCS-Go**：插件不内置该二进制，按平台自动下载（Windows / Linux / macOS，x64 / arm64），国内镜像兜底仅 Windows 版；相关行为变更必须同步 README 与 CHANGELOG。
 6. **插件数据目录**：`data/plugin_data/astrbot_plugin_baidu_netdisk/`（经 `StarTools.get_data_dir()` 解析，另有旧版 AstrBot 兼容回退）。**BaiduPCS-Go 登录凭证（`pcs_config.json`）固定存放在此目录**，随 AstrBot 数据卷持久化，Docker 重建容器不丢登录态；凭证位置不受 `BAIDUPCS_GO_CONFIG_DIR` 环境变量影响，从旧版本升级时插件会自动把旧位置的凭证迁移过来。
-7. **`docs/` 除细则页外还存放调研笔记**：`docs/research/` 是分析记录，不参与规范，也不在自动注入范围内。
+7. **细则页在 `agent-docs/`，项目文档在 `docs/`**：`agent-docs/` 是从上游模板带走的规范细则（入口索引指向它）；`docs/research/` 是本项目的分析记录，不参与规范，也不在自动注入范围内。不要把两类文档混回同一目录。
