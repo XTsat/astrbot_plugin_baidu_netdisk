@@ -1240,10 +1240,22 @@ class BaiduNetdiskPlugin(Star):
                         event,
                         f"⏳ 当前下载任务已满（上限 {_MAX_CONCURRENT_DOWNLOADS} 个），"
                         "本次已排队，前面的任务结束后自动开始...")
+                # 整包下载时 tr 不带 name；取转存出来的根目录项作为下载目标，
+                # 这样 BPCS 与本地核对的路径都限定在本次分享内容上，不会把转存目录里的旧文件一起下
+                cloud_target = tr.get("name", "")
+                if whole_share:
+                    root_names = [str(n) for n in (tr.get("filenames") or []) if n]
+                    logger.info(f"[baidu_netdisk] 整包转存完成，根目录项: {root_names}")
+                    if len(root_names) == 1:
+                        cloud_target = root_names[0]
+                        label = root_names[0]
+                        entry = self._download_status.get(dl_key)
+                        if entry is not None:
+                            entry["label"] = label
                 self._set_download_phase(dl_key, "下载中")
                 prog_q = queue.Queue()
                 dl_future = guard.start(
-                    download_from_cloud, tr.get("name", ""), self._get_max_mb(), prog_q,
+                    download_from_cloud, cloud_target, self._get_max_mb(), prog_q,
                     self._cloud_dir_for(uid), _user_bucket(uid))
                 await self._watch_download_progress(event, dl_future, prog_q, dl_key)
                 dl = await dl_future

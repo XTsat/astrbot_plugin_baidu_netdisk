@@ -11,7 +11,7 @@ from ..domain.constants import _BPCS_EXE_NAME, BPCS_PATH, DEFAULT_CLOUD_SAVE_DIR
 from ..domain.state import state
 from ..utils.bpcs import _bpcs_env, _get_account_folder, _run_bpcs
 from ..utils.config import cfg_get
-from ..utils.fs import _collect_files_under, _collect_new_files, _is_inside_download_dir, _manifest_add, _path_in_bucket, _snapshot_local_files, _validate_remote_path
+from ..utils.fs import _collect_files_in_named_dirs, _collect_files_under, _collect_new_files, _is_inside_download_dir, _manifest_add, _path_in_bucket, _snapshot_local_files, _validate_remote_path
 from ..utils.size import _parse_size_bytes, _size_matches
 from .panapi import _parse_ls_line
 
@@ -229,12 +229,20 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
         downloaded = []
         mirror_dir = (os.path.join(state.download_dir, account_folder, full_path.strip("/"))
                       if account_folder else "")
+        logger.info(f"[baidu_netdisk] 文件夹下载结果核对: mirror={mirror_dir or '(无账号目录)'}, "
+                    f"exists={bool(mirror_dir and os.path.isdir(mirror_dir))}")
         if mirror_dir and os.path.isdir(mirror_dir):
             downloaded = _collect_files_under(mirror_dir)
         if not downloaded:
+            # BPCS 不保留完整远端路径时，镜像目录不存在；用「本次下载写过的同名目录」兜底
+            downloaded = _collect_files_in_named_dirs(state.download_dir, file_name, dl_started_at)
+            if downloaded:
+                logger.info(f"[baidu_netdisk] 文件夹下载按目录名兜底命中: {file_name}（{len(downloaded)} 个文件）")
+        if not downloaded:
             downloaded = _collect_new_files(state.download_dir, before_files, bucket)
         if not downloaded:
-            return {"error": "文件夹下载完成但未找到本次下载的文件"}
+            return {"error": f"文件夹「{file_name}」下载完成但未在本地找到文件"
+                             f"（下载目录：{state.download_dir}），可重试或把日志发给管理员"}
         _manifest_add([d["path"] for d in downloaded])
         if state.auto_delete_cloud:
             _run_bpcs(["rm", full_path], timeout=30)

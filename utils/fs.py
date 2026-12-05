@@ -244,6 +244,31 @@ def _collect_files_under(root: str) -> list:
     return [{"path": p, "name": os.path.basename(p), "size": st.st_size}
             for p, st in _iter_file_stats(root)]
 
+def _collect_files_in_named_dirs(root: str, dir_name: str, since: float) -> list:
+    """收集 root 下名为 dir_name 的目录里、本次下载开始后写过的文件。
+
+    BPCS 在不同版本/平台上不保证保留完整远端路径：按远端路径镜像定位不到时，用
+    「同名目录 + 文件修改时间晚于下载开始」兜底，避免文件夹下载明明成功却报
+    「未找到本次下载的文件」。只认 since 之后写过的文件，早先的同名目录不算。"""
+    if not root or not dir_name or not os.path.isdir(root):
+        return []
+    found: dict[str, dict] = {}
+    for cur, dirs, _files in os.walk(root):
+        if dir_name not in dirs:
+            continue
+        target = os.path.join(cur, dir_name)
+        for item in _collect_files_under(target):
+            path = item["path"]
+            if path in found:
+                continue
+            try:
+                if os.path.getmtime(path) < since:
+                    continue
+            except OSError:
+                continue
+            found[path] = item
+    return list(found.values())
+
 def _collect_new_files(root: str, before: dict, bucket: str = "") -> list:
     """收集 root 下相对 before 快照「新增或内容有变化」的文件，即本次下载产生的文件。
 
