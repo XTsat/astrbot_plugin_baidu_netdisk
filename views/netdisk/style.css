@@ -915,6 +915,25 @@ button.file-row {
 
 /* ---- 空状态与提示 ---- */
 
+.pane-loading {
+  display: grid;
+  place-items: center;
+  padding: 36px 20px;
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--border);
+  border-top-color: var(--brand-strong);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 .empty {
   display: flex;
   flex-direction: column;

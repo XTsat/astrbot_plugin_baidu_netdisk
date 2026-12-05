@@ -813,7 +813,7 @@ async function main() {
   state.bridge = bridge;
   await bridge.ready();
   bindEvents();
-  els.activeList.innerHTML = `<div class="empty"><p>正在加载…</p></div>`;
+  els.activeList.innerHTML = `<div class="pane-loading" aria-label="加载中"><span class="spinner"></span></div>`;
   await loadOverview();
   startPolling();
 }
