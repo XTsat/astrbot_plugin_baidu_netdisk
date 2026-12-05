@@ -163,6 +163,8 @@ class BaiduNetdiskPlugin(Star):
         # 每用户每日配额：0 = 不限制
         self._user_daily_limit = _config_int(self.config, "user_daily_limit", 0, minimum=0)
         self._user_daily_mb = _config_int(self.config, "user_daily_mb", 0, minimum=0)
+        view_cleanup = str(cfg_get(self.config, "view_temp_cleanup_mode", "after") or "after").strip().lower()
+        self._view_temp_cleanup_mode = view_cleanup if view_cleanup in ("after", "scheduled", "keep") else "after"
 
         # 插件管理员：不是机器人管理员也能使用 /pan login、/pan pcs 等管理类命令
         aw = str(cfg_get(self.config, "plugin_admins", "")).strip()
@@ -464,17 +466,20 @@ class BaiduNetdiskPlugin(Star):
             # 转存前先清掉旧目录，避免里面留着上一次的转存副本。
             digest = hashlib.sha1(f"{surl}|{path}".encode("utf-8")).hexdigest()[:8]
             cloud_dir = f"{self._cloud_dir_for(uid)}/view-{digest}"
-            try:
-                await asyncio.to_thread(delete_cloud_items, [cloud_dir])
-            except Exception as e:
-                logger.warning(f"[baidu_netdisk] ⚠️ 清理旧临时目录失败 {cloud_dir}: {e}")
+            if self._view_temp_cleanup_mode != "keep":
+                # 立即/定时模式复用旧目录前先清空，避免重复转存出同名副本；保留模式不动旧内容
+                try:
+                    await asyncio.to_thread(delete_cloud_items, [cloud_dir])
+                except Exception as e:
+                    logger.warning(f"[baidu_netdisk] ⚠️ 清理旧临时目录失败 {cloud_dir}: {e}")
             tr = await asyncio.to_thread(_transfer_via_api, surl, pwd, cloud_dir,
                                          [str(item.get("fs_id") or "")])
             if "error" in tr:
                 logger.error(f"[baidu_netdisk] ❌ 视图分享项转存失败: {tr['error']}")
                 self._view_last_error = str(tr["error"])
                 return
-            _cloud_dirs_record(cloud_dir)
+            if self._view_temp_cleanup_mode != "keep":
+                _cloud_dirs_record(cloud_dir)
             try:
                 guard, _queued = await self._begin_download(uid, dl_key, path)
             except _DuplicateDownloadError:
@@ -521,8 +526,8 @@ class BaiduNetdiskPlugin(Star):
             logger.error(f"[baidu_netdisk] ❌ 视图分享项下载任务异常: {e}")
             self._view_last_error = f"分享项下载任务异常：{e}"
         finally:
-            if cloud_dir:
-                # 临时目录只服务于本次下载：结束（成功/失败/取消）后删除，避免网盘里越积越多
+            if cloud_dir and self._view_temp_cleanup_mode == "after":
+                # 仅「下载后立即删除」模式才在结束时删除；定时/保留模式交给定时清理或手动清理
                 try:
                     await asyncio.to_thread(delete_cloud_items, [cloud_dir])
                     _cloud_dirs_drop([cloud_dir])

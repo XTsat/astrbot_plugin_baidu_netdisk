@@ -147,6 +147,7 @@
 | 下载后自动删除网盘文件（`auto_delete_cloud`） | bool | true | 文件下载并发送后只删除自己转存的网盘文件（回收站可找回），不影响他人 |
 | 每天定时清理本地文件（`local_cleanup_hour`） | int | 3 | 每天几点清理插件下载的本地文件（只清理本插件下载的；-1=关闭） |
 | 发送成功后删除本地文件（`cleanup_after_send`） | bool | false | 开启后单文件发送成功即删本地副本，节省磁盘；会失去 `/pan send` 重发能力 |
+| 分享下载临时目录清理（`view_temp_cleanup_mode`） | string | after | after=下载结束立即删除；scheduled=保留，交给定时清理；keep=保留不自动删除 |
 | 每天定时清理网盘临时目录（`cloud_cleanup_hour`） | int | -1 | 每天几点清理插件在网盘创建的转存/临时目录（-1=关闭，只清理登记过的目录） |
 | 网盘临时目录保留天数（`cloud_cleanup_days`） | int | 7 | 定时清理时只删超过这么多天的插件临时目录；手动 `/pan clean cloud` 不受限 |
 

@@ -160,6 +160,22 @@
         "hint": "开启后单文件发送成功即删除本地副本，节省磁盘；会失去 /pan send 重发该文件的能力",
         "default": false
       },
+      "view_temp_cleanup_mode": {
+        "type": "string",
+        "description": "分享下载临时目录清理方式",
+        "hint": "after=下载结束立即删除；scheduled=保留，交给每天定时清理（需设置 cloud_cleanup_hour 与保留天数）；keep=保留不自动删除，可在网盘里继续使用",
+        "options": [
+          "after",
+          "scheduled",
+          "keep"
+        ],
+        "labels": [
+          "下载后立即删除",
+          "定时清理",
+          "保留（手动清理）"
+        ],
+        "default": "after"
+      },
       "cloud_cleanup_hour": {
         "type": "int",
         "description": "每天定时清理网盘临时目录",
