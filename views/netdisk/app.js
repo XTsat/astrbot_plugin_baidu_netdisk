@@ -2,7 +2,7 @@
 
 const BRIDGE_WAIT_ATTEMPTS = 20;
 const BRIDGE_WAIT_INTERVAL_MS = 100;
-const POLL_INTERVAL_MS = 5000;
+const POLL_INTERVAL_MS = 2000;
 
 const state = {
   bridge: null,
@@ -459,11 +459,17 @@ function renderActive(tasks) {
     const width = hasPercent ? percent : 0;
     let side = `<div class="task-percent">—</div><div class="task-size">${escapeHtml(task.phase || "")}</div>`;
     if (active && total > 0) {
+      const speedLine = speed > 0
+        ? `<div class="task-speed">${escapeHtml(formatSize(speed))}/s</div>`
+        : `<div class="task-speed is-idle">测速中…</div>`;
       side = `<div class="task-percent">${percent.toFixed(1)}%</div>
-         <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}${escapeHtml(speedText)}</div>`;
+         <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}</div>${speedLine}`;
     } else if (active && current > 0) {
+      const speedLine = speed > 0
+        ? `<div class="task-speed">${escapeHtml(formatSize(speed))}/s</div>`
+        : `<div class="task-speed is-idle">测速中…</div>`;
       side = `<div class="task-percent">${escapeHtml(formatSize(current))}</div>
-         <div class="task-size">已下载${escapeHtml(speedText)}</div>`;
+         <div class="task-size">已下载</div>${speedLine}`;
     }
     return `
       <div class="task">
