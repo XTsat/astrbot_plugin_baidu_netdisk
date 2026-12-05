@@ -215,19 +215,34 @@ function updateShareSelection() {
 function renderShareItems(data) {
   const items = data.items || [];
   els.sharePicker.hidden = false;
-  els.sharePickerTitle.textContent = data.surl ? `分享 ${data.surl}（${items.length} 项）` : `${items.length} 项`;
+  els.sharePickerTitle.textContent = data.surl
+    ? `分享 ${data.surl}（${items.length} 项，缩进表示子目录）`
+    : `${items.length} 项（缩进表示子目录）`;
   if (!items.length) {
     els.shareList.innerHTML = `<div class="empty"><p>这个分享里没有可下载的内容</p></div>`;
     updateShareSelection();
     return;
   }
+  const childCount = new Map();
+  for (const item of items) {
+    let idx = item.path.lastIndexOf("/");
+    while (idx > 0) {
+      const parent = item.path.slice(0, idx);
+      childCount.set(parent, (childCount.get(parent) || 0) + 1);
+      idx = parent.lastIndexOf("/");
+    }
+  }
   els.shareList.innerHTML = items.map((item) => {
-    const label = item.is_dir ? `${item.name}/` : item.name;
-    const size = item.is_dir ? "文件夹" : formatSize(item.size);
+    const depth = Math.max(0, item.path.replace(/^\/+/, "").split("/").length - 1);
+    const size = item.is_dir
+      ? (childCount.has(item.path) ? `${childCount.get(item.path)} 项` : "空文件夹")
+      : formatSize(item.size);
     const hint = item.num ? `#${item.num}` : "按路径";
-    return `<label class="share-item" title="${escapeHtml(item.path)}">
+    return `<label class="share-item${item.is_dir ? " is-dir" : ""}"
+        style="padding-left:${12 + depth * 18}px" title="${escapeHtml(item.path)}">
       <input type="checkbox" value="${escapeHtml(item.path)}" />
-      <span class="share-item-name">${escapeHtml(label)}</span>
+      <span class="share-item-icon" aria-hidden="true">${fileIcon(item.name, item.is_dir)}</span>
+      <span class="share-item-name">${escapeHtml(item.name)}${item.is_dir ? "/" : ""}</span>
       <span class="share-item-size">${escapeHtml(size)} · ${escapeHtml(hint)}</span>
     </label>`;
   }).join("");

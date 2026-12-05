@@ -442,6 +442,16 @@ button {
   accent-color: var(--brand-strong);
 }
 
+.share-item-icon {
+  flex: 0 0 auto;
+  width: 16px;
+  text-align: center;
+}
+
+.share-item.is-dir .share-item-name {
+  font-weight: 600;
+}
+
 .share-item-name {
   flex: 1;
   min-width: 0;
