@@ -952,6 +952,41 @@ button.file-row {
 
 /* ---- 面包屑 ---- */
 
+.quota-card {
+  padding: 14px 18px;
+}
+
+.quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.quota-text {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.quota-bar {
+  height: 8px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--brand-soft);
+}
+
+.quota-bar > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--brand), var(--brand-strong));
+  transition: width 0.4s ease;
+}
+
 .crumbs {
   display: flex;
   align-items: center;

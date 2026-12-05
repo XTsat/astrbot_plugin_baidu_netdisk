@@ -34,6 +34,9 @@ const els = {
   sidebarFooter: document.getElementById("sidebar-footer"),
   crumbs: document.getElementById("crumbs"),
   cloudList: document.getElementById("cloud-list"),
+  cloudQuota: document.getElementById("cloud-quota"),
+  quotaText: document.getElementById("quota-text"),
+  quotaFill: document.getElementById("quota-fill"),
   cloudUp: document.getElementById("cloud-up"),
   cloudMkdir: document.getElementById("cloud-mkdir"),
   shareLink: document.getElementById("share-link"),
@@ -432,6 +435,8 @@ function renderHeader(data) {
   els.vipBadge.textContent = isSvip ? "SVIP" : "VIP";
   els.vipBadge.classList.toggle("is-svip", isSvip);
 
+  renderQuota(data.quota);
+
   els.loginBtn.hidden = Boolean(data.login);
   els.logoutBtn.hidden = !data.login;
 
@@ -578,6 +583,20 @@ function renderRecent(files) {
       ${actions}
     </div>`;
   }).join("")}</div>`;
+}
+
+function renderQuota(quota) {
+  const total = Number(quota && quota.total) || 0;
+  const used = Number(quota && quota.used) || 0;
+  if (!total) {
+    els.cloudQuota.hidden = true;
+    return;
+  }
+  const free = Math.max(total - used, 0);
+  const percent = Math.max(0, Math.min(100, (used / total) * 100));
+  els.cloudQuota.hidden = false;
+  els.quotaText.textContent = `已用 ${formatSize(used)} / ${formatSize(total)} · 剩余 ${formatSize(free)}`;
+  els.quotaFill.style.width = `${percent.toFixed(2)}%`;
 }
 
 function renderSidebarFooter(data) {

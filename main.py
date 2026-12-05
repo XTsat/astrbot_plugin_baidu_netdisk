@@ -37,7 +37,7 @@ except ImportError:  # 旧版 AstrBot 没有插件 Web API：视图不会注册�
 
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
 from .core.download import DownloadControl, _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
-from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
+from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_quota, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
 from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
@@ -127,6 +127,8 @@ class BaiduNetdiskPlugin(Star):
         self._view_last_error: str = ""
         # 会员状态缓存：(monotonic, data)，避免每次页面轮询都请求百度接口
         self._view_vip_cache: tuple[float, dict] | None = None
+        # 网盘容量缓存：(monotonic, data)
+        self._view_quota_cache: tuple[float, dict] | None = None
         # 视图扫码登录：捕获 _qrlogin_flow 的消息与二维码文件
         self._view_qr_event: object | None = None
         self._view_qr_running: bool = False
@@ -293,6 +295,7 @@ class BaiduNetdiskPlugin(Star):
         login = bool(_init_bpcs()) if tool_ready else False
         account = ""
         account_vip: dict = {}
+        quota: dict = {}
         if login:
             user = _first_bpcs_user(_load_bpcs_config(quiet=True) or {})
             account = str(user.get("name") or user.get("uid") or "")
@@ -302,10 +305,17 @@ class BaiduNetdiskPlugin(Star):
             else:
                 account_vip = await asyncio.to_thread(get_account_vip)
                 self._view_vip_cache = (now, account_vip)
+            quota_cache = self._view_quota_cache
+            if quota_cache is not None and now - quota_cache[0] < 60:
+                quota = quota_cache[1]
+            else:
+                quota = await asyncio.to_thread(get_account_quota)
+                self._view_quota_cache = (now, quota)
         return json_response({
             "login": login,
             "account": account,
             "account_vip": account_vip,
+            "quota": quota,
             "tool_ready": tool_ready,
             "download_dir": state.download_dir or "",
             "cloud_dir": state.cloud_save_dir or "",

@@ -388,6 +388,33 @@ def _list_share_tree_api(surl: str, pwd: str) -> dict:
     lines.append(_TREE_NUM_HINT)
     return {"text": "\n".join(lines), "items": items}
 
+def get_account_quota() -> dict:
+    """读取当前账号的网盘容量（总量/已用/剩余字节），失败返回空 dict。"""
+    sess = _build_pan_session()
+    if sess is None:
+        return {}
+    try:
+        r = sess.get(
+            "https://pan.baidu.com/api/quota",
+            params={"checkfree": "1", "checkexpire": "1", "app_id": "250528", "web": "1"},
+            headers={"Referer": "https://pan.baidu.com/disk/main"}, timeout=15)
+        j = r.json()
+    except Exception as e:
+        logger.warning(f"[baidu_netdisk] ⚠️ 读取网盘容量失败: {e}")
+        return {}
+    if j.get("errno") != 0:
+        return {}
+    try:
+        total = int(j.get("total") or 0)
+        used = int(j.get("used") or 0)
+        free = int(j.get("free") or 0)
+    except (TypeError, ValueError):
+        return {}
+    return {"total": total, "used": used, "free": free,
+            "expire": bool(j.get("expire")),
+            "sbox_total": int(j.get("sbox_total") or 0),
+            "sbox_used": int(j.get("sbox_used") or 0)}
+
 def get_account_vip() -> dict:
     """读取当前登录账号的会员状态（只读，失败返回空 dict，不阻塞页面渲染）。"""
     sess = _build_pan_session()
