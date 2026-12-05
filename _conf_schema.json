@@ -144,7 +144,7 @@
   "advanced": {
     "type": "object",
     "description": "高级",
-    "hint": "通常无需修改；涉及超时、大小上限与证书校验",
+    "hint": "通常无需修改；涉及超时、大小上限、证书校验与 AI 挑选",
     "items": {
       "max_file_size": {
         "type": "int",
@@ -163,6 +163,20 @@
         "description": "允许不校验证书",
         "hint": "仅影响工具（BaiduPCS-Go）的下载。默认关闭；关闭时证书校验失败会直接报错并改用其它加速源。网络环境证书链不完整、下载工具总是失败时可临时开启：开启后不再校验证书，下载内容存在被中间人替换的风险，请只在可信网络中使用。不安全：开启后不再校验证书，存在被中间人替换文件的风险。",
         "default": false
+      },
+      "ai_provider_id": {
+        "type": "string",
+        "description": "AI 挑选使用的模型",
+        "hint": "仅按描述挑选（/pan pick、pan_pick）使用；留空 = 用当前会话的对话模型。可从下拉里选择已配置的提供商；旧版 WebUI 显示为文本框时，直接填提供商 ID",
+        "default": "",
+        "_special": "select_provider"
+      },
+      "ai_timeout_seconds": {
+        "type": "int",
+        "description": "AI 挑选超时时间（秒）",
+        "hint": "模型超过该时间未返回就放弃本次挑选，可稍后重试；建议 30-60",
+        "default": 30,
+        "slider": {"min": 5, "max": 120, "step": 5}
       }
     }
   }

@@ -61,7 +61,7 @@ Python **3.10+**（本项目实际运行下限；模板通用口径为 3.12+，�
 
 指令组 / 子命令 / 事件监听的注册示例、README 命令表格式：见 [`agent-docs/code.md`](agent-docs/code.md)。硬约束：**管理类命令必须加** `@filter.permission_type(filter.PermissionType.ADMIN)`。**LLM 工具不继承命令权限**：把功能注册成 `@filter.llm_tool` 时，写操作必须在函数体内按本项目权限模型自行判权（本项目为「登录后全员可用 + 黑名单拦截」，见 `main.py` 的 `_is_blacklisted`；账号 / 配置类写操作仍须 `event.is_admin()`），细则见 [`agent-docs/llm-tools.md`](agent-docs/llm-tools.md)。
 
-本项目为单入口指令 `/pan`，子命令由参数首词分派（`login` / `down` / `download` / `look` / `status` / `pcs` / `help`）；命令表见 [`README.md`](README.md)。
+本项目为单入口指令 `/pan`，子命令由参数首词分派（`login` / `down` / `download` / `look` / `status` / `pick` / `pcs` / `help`）；命令表见 [`README.md`](README.md)。
 
 ## 7. 文档维护规范（强制）
 

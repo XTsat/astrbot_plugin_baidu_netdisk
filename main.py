@@ -25,7 +25,7 @@ from astrbot.core.star.filter.command import GreedyStr
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
 from .core.download import _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
 from .core.panapi import list_share_content, _list_share_tree_api, _share_switch_lock, _transfer_via_api
-from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
+from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, migrate_flat_config
@@ -616,6 +616,133 @@ class BaiduNetdiskPlugin(Star):
         lines.append("💡 百分比按本地文件大小 / 云端文件大小估算；文件夹下载不统计百分比。")
         return "\n".join(lines)
 
+    # ---- AI 挑选（/pan pick） ----
+
+    async def _get_ai_provider(self) -> object | None:
+        """取当前会话的对话模型：新版异步取法优先，旧版同步取法回退（见 agent-docs/llm.md）。"""
+        getter = getattr(self.context, "get_using_provider_async", None)
+        if callable(getter):
+            return await getter()
+        getter = getattr(self.context, "get_using_provider", None)
+        return getter() if callable(getter) else None
+
+    async def _resolve_ai_provider(self) -> object | None:
+        """按配置项 ai_provider_id 取模型；未配置或找不到时回退当前会话模型。"""
+        provider_id = str(cfg_get(self.config, "ai_provider_id", "") or "").strip()
+        if provider_id:
+            get_all = getattr(self.context, "get_all_providers", None)
+            for provider in (get_all() if callable(get_all) else []) or []:
+                cfg = getattr(provider, "provider_config", None)
+                cfg = cfg if isinstance(cfg, dict) else {}
+                if str(cfg.get("id", "")) == provider_id:
+                    return provider
+            logger.warning(f"[baidu_netdisk] ⚠️ 找不到配置的模型 {provider_id}，改用当前会话模型")
+        return await self._get_ai_provider()
+
+    @staticmethod
+    def _parse_pick_nums(text: str, valid: set[int]) -> list[int] | None:
+        """从模型输出里解析编号数组；无法解析返回 None，空数组返回 []。
+
+        容忍 ```json 围栏与前后解释文字，但只接受编号数组（或 {"nums": [...]}），
+        不在候选范围内的编号直接丢弃。"""
+        raw = (text or "").strip()
+        if raw.startswith("```"):
+            raw = raw.strip("`").strip()
+            if raw[:4].lower() == "json":
+                raw = raw[4:].strip()
+        payload: object = None
+        try:
+            payload = _json.loads(raw)
+        except ValueError:
+            start, end = raw.find("["), raw.rfind("]")
+            if start < 0 or end <= start:
+                return None
+            try:
+                payload = _json.loads(raw[start:end + 1])
+            except ValueError:
+                return None
+        if isinstance(payload, dict):
+            payload = payload.get("nums") or payload.get("items")
+        if not isinstance(payload, list):
+            return None
+        nums: list[int] = []
+        for value in payload:
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit()):
+                num = int(value)
+                if num in valid and num not in nums:
+                    nums.append(num)
+        return nums
+
+    async def _pick_with_ai(self, uid: str, query: str) -> tuple[list[int], str]:
+        """让模型按描述从当前目录树里挑编号，返回 (编号列表, 错误文案)。
+
+        独立问答：contexts=[] 不写入用户聊天历史；失败一律显式返回错误，不静默当成空结果。"""
+        cached_before = self._cache_get(uid)
+        items = [it for it in (cached_before.get("items") or [])
+                 if int(it.get("num") or 0) > 0][:_PICK_CATALOG_LIMIT]
+        if not items:
+            if cached_before.get("surl"):
+                return [], "当前目录没有可挑选的项；请重新 /pan <链接> 查看目录"
+            return [], "请先使用 /pan <链接> [密码] 查看目录，再用 /pan pick 挑选"
+        provider = await self._resolve_ai_provider()
+        text_chat = getattr(provider, "text_chat", None) if provider is not None else None
+        if not callable(text_chat):
+            return [], ("❌ 当前没有可用的大模型：请先在 AstrBot 配置对话模型，"
+                        "或在插件配置「AI 挑选使用的模型」中指定")
+        catalog = "\n".join(
+            f"{it['num']}. {it['path']}" + (
+                "（文件夹）" if it.get("is_dir") else f"（{_format_size(str(it.get('size') or 0))}）")
+            for it in items
+        )
+        prompt = (f"用户需求：{query}\n\n可选项目（编号. 路径（类型/大小））：\n{catalog}\n\n"
+                  f"只返回要下载的编号 JSON 数组，例如 [3, 7]；没有匹配项返回 []；最多 {_PICK_MAX_ITEMS} 项。")
+        timeout = _config_int(self.config, "ai_timeout_seconds", _PICK_TIMEOUT_SECONDS, minimum=5)
+        try:
+            response = await asyncio.wait_for(
+                text_chat(prompt=prompt,
+                          system_prompt="你是百度网盘目录挑选器。只输出 JSON 编号数组，不要 Markdown、不要解释；只能使用给定编号。",
+                          contexts=[]),
+                timeout=float(timeout),
+            )
+        except asyncio.TimeoutError:
+            logger.error(f"[baidu_netdisk] ❌ AI 挑选超时（>{timeout}s）")
+            return [], f"❌ AI 挑选超时（超过 {timeout} 秒），请稍后重试"
+        except Exception as e:
+            logger.error(f"[baidu_netdisk] ❌ AI 挑选失败: {e}")
+            return [], f"❌ AI 挑选失败：{e}"
+        if self._cache_get(uid).get("surl", "") != cached_before.get("surl", ""):
+            # 模型调用期间用户查看了别的链接：编号对应的目录已经变了，按旧编号下载会拿错项
+            return [], "目录已切换，请重新 /pan <链接> 查看后再挑选"
+        text = str(getattr(response, "completion_text", "") or "")
+        nums = self._parse_pick_nums(text, {int(it["num"]) for it in items})
+        if nums is None:
+            logger.warning(f"[baidu_netdisk] ⚠️ AI 挑选返回无法解析: {text[:200]}")
+            return [], "❌ 模型返回的内容无法识别，请换个说法或稍后重试"
+        if not nums:
+            return [], f"没有找到与「{query}」匹配的项目；可先用 /pan look 看一眼目录"
+        return nums[:_PICK_MAX_ITEMS], ""
+
+    def _spawn_picked_downloads(self, event: AstrMessageEvent, uid: str,
+                                nums: list[int]) -> tuple[list[str], int]:
+        """把挑选出的编号转成后台下载任务；返回 (已受理的路径, 因已在下载而跳过的数量)。"""
+        cached = self._cache_get(uid)
+        accepted: list[str] = []
+        skipped = 0
+        for num in nums:
+            path, sel_err = self._resolve_tree_selection(cached, str(num))
+            if sel_err or not path:
+                continue
+            dl_key = f"tool:pan_pick:{uid}:{cached['surl']}:{path}"
+            if dl_key in self._active_downloads or dl_key in self._pending_jobs:
+                skipped += 1
+                continue
+            self._spawn_background_job(self._job_download_and_send(
+                event, uid, dl_key, path, "", cached["pwd"], cached["surl"]), dl_key, uid, path)
+            accepted.append(path)
+        return accepted, skipped
+
     def _is_plugin_admin(self, event: AstrMessageEvent) -> bool:
         """机器人管理员，或配置在「插件管理员」里的用户。
 
@@ -976,6 +1103,68 @@ class BaiduNetdiskPlugin(Star):
         target = f"「{path}」" if path else "分享全部内容"
         return (f"已受理{target}的转存，完成后会把转存结果直接发给用户。"
                 "请告知用户已开始，不要重复调用本工具，也不要自己编造转存结果。")
+
+    @filter.llm_tool(name="pan_pick")
+    async def pan_pick(self, event: AstrMessageEvent, query: str, link: str = "", pwd: str = "") -> str:
+        """按自然语言描述挑选并下载分享中的文件或文件夹。
+
+        用户说“下载所有 PDF”“把 2024 年的视频下下来”“只下文档”这类需要按条件挑选时调用；
+        只下载一两项时用 pan_download_dir 更直接。
+
+        Args:
+            query(string): 用户想下载什么的描述，如“所有 PDF”“2024 年的视频”
+            link(string): 百度网盘分享链接（可选；不传则用最近一次查看的目录）
+            pwd(string): 提取码（可选）
+        """
+        if not query.strip():
+            return "缺少 query 参数（想下载什么，如「所有 PDF」）"
+        if self._is_blacklisted(event):
+            return _MSG_BLACKLISTED
+        surl, pwd, uid, err, _cached = self._resolve_tool_link(event, link, pwd)
+        if err:
+            return err
+        if surl:
+            result = await asyncio.to_thread(self._transfer_and_list, surl, pwd, uid)
+            if "error" in result:
+                return result["error"]
+        nums, pick_err = await self._pick_with_ai(uid, query)
+        if pick_err:
+            return pick_err
+        accepted, skipped = self._spawn_picked_downloads(event, uid, nums)
+        if not accepted:
+            return "这些项目已经在下载中，请用 pan_status 查看进度" if skipped else "没有找到可下载的项目"
+        names = "、".join(accepted[:5]) + ("…" if len(accepted) > 5 else "")
+        tail = f"；另有 {skipped} 项已在下载中" if skipped else ""
+        return (f"已受理 {len(accepted)} 项下载：{names}{tail}。"
+                "任务在后台排队执行，完成后把文件直接发给用户；请告知用户已开始，不要重复调用。")
+
+    @filter.llm_tool(name="pan_status")
+    async def pan_status(self, event: AstrMessageEvent) -> str:
+        """查询自己当前正在进行的下载 / 转存任务进度。
+
+        用户问“下到哪了”“下载进度多少”“还要多久”时调用。返回每个任务的阶段与已用时；
+        单文件还有百分比、已下载 / 总大小。没有任务时返回「当前没有进行中的任务」。
+        """
+        if self._is_blacklisted(event):
+            return _MSG_BLACKLISTED
+        return self._render_download_status(event.get_sender_id())
+
+    @filter.llm_tool(name="pan_help")
+    async def pan_help(self, event: AstrMessageEvent) -> str:
+        """列出本插件能把百度网盘分享做什么，以及对应的说法。
+
+        用户问“你能下载网盘吗”“怎么用”“支持哪些操作”时调用。返回能力清单与示例说法。
+        """
+        return (
+            "本插件可以把百度网盘分享里的文件下载到本地并发送，或转存到你自己的网盘。\n"
+            "可用说法：\n"
+            "- 查看目录：发分享链接，或说「看看这个分享里有什么」（pan_list）\n"
+            "- 下载：说「下载第 3 个」「下载 xxx 文件夹」（pan_download_dir）、「全部下载」（pan_download_all）\n"
+            "- 转存：说「转存一下」「存到我的网盘」（pan_transfer）\n"
+            "- 按条件挑：说「下载所有 PDF」（pan_pick）\n"
+            "- 进度：说「下到哪了」（pan_status）\n"
+            "对应命令：/pan <链接>、/pan down <序号或路径>、/pan pick <描述>、/pan status"
+        )
 
     async def _resolve_job_link(self, event: AstrMessageEvent, uid: str, link: str, pwd: str,
                                 cached_surl: str, switch_checked: bool) -> str | None:
@@ -1376,6 +1565,7 @@ class BaiduNetdiskPlugin(Star):
                 "💡 可直接粘贴整段分享文案（含“链接:”与“提取码:”），自动识别链接与提取码",
                 "/pan look  重新查看目录树（序号不变）",
                 "/pan status  查看自己进行中的下载进度（百分比按本地文件大小估算）",
+                "/pan pick <描述>  让模型从目录里按描述挑选并下载，如 /pan pick 下载所有 PDF",
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
                 "/pan download <链接> [密码]  解析后自动下载整个分享",
@@ -1671,6 +1861,38 @@ class BaiduNetdiskPlugin(Star):
                     # 结果由 _fallback_delivery 挂的补发任务送出；这里只留一条日志便于排查
                     logger.warning("[baidu_netdisk] ⚠️ 命令被中断，下载仍在后台继续，完成后会自动补发结果; "
                                    f"文件在下载目录 {state.download_dir} 下按网盘路径查找")
+            return
+
+        if parts[0].lower() == "pick":
+            query = " ".join(parts[1:]).strip()
+            if not query:
+                yield event.plain_result("用法: /pan pick <描述>（先 /pan <链接> 查看目录）\n"
+                                         "例如: /pan pick 下载所有 PDF 和文档")
+                return
+            if not self._cache_get(uid)["items"]:
+                yield event.plain_result("请先使用 /pan <链接> [密码] 查看目录，再用 /pan pick 挑选")
+                return
+            if not _ensure_bpcs_exe():
+                yield event.plain_result("⏳ 首次使用下载功能，正在自动下载 BaiduPCS-Go（仅需一次，之后直接可用）...")
+                install_err = await self._ensure_bpcs_ready()
+                if install_err:
+                    yield event.plain_result(install_err)
+                    return
+            yield event.plain_result("⏳ 正在让模型从目录中挑选...")
+            picked_nums, pick_err = await self._pick_with_ai(uid, query)
+            if pick_err:
+                yield event.plain_result(pick_err)
+                return
+            accepted, skipped = self._spawn_picked_downloads(event, uid, picked_nums)
+            if not accepted:
+                yield event.plain_result(
+                    "这些项目已经在下载中，可用 /pan status 查看进度" if skipped else "❌ 没有可下载的项目")
+                return
+            names = "、".join(accepted[:5]) + ("…" if len(accepted) > 5 else "")
+            tail = f"；另有 {skipped} 项已在下载中" if skipped else ""
+            yield event.plain_result(
+                f"✅ 已受理 {len(accepted)} 项下载：{names}{tail}\n"
+                "任务在后台排队执行，完成后把文件发到这里；可用 /pan status 查看进度")
             return
 
         # 默认: /pan <链接> [密码] → 查看目录树（整串交给 _normalize_link 统一解析）

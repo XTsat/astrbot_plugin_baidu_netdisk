@@ -118,6 +118,10 @@ _TREE_DISPLAY_LIMIT_PER_DIR = 60  # 目录树文本中每个目录最多显示�
 
 _TREE_MAX_ITEMS = 300  # 目录树最多记录多少项；/pan down <序号或路径> 靠这份清单解析
 
+_PICK_MAX_ITEMS = 5  # /pan pick 单次最多挑选并受理几项（避免一次排队过多）
+_PICK_CATALOG_LIMIT = 200  # 送给模型挑选的候选目录项上限（控制提示词长度）
+_PICK_TIMEOUT_SECONDS = 30  # AI 挑选的默认超时，可被配置项 ai_timeout_seconds 覆盖
+
 _TREE_NUM_HINT = "💡 每项前面的数字是序号，下载时可直接用序号选择"
 
 _PRECOMPRESSED_EXT = {
