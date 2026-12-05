@@ -268,10 +268,10 @@ class BaiduNetdiskPlugin(Star):
         raw = request.query.get("path") or "/"
         path = self._normalize_view_path(raw)
         if path is None:
-            return error_response("目录路径不合法", 400)
+            return error_response("目录路径不合法")
         result = await asyncio.to_thread(list_my_disk, path)
         if "error" in result:
-            return error_response(str(result["error"]), 400)
+            return error_response(str(result["error"]))
         return json_response(result)
 
     @staticmethod
@@ -411,9 +411,9 @@ class BaiduNetdiskPlugin(Star):
         try:
             body = await request.json(default={})
         except Exception as e:
-            return error_response(f"请求格式不正确：{e}", 400)
+            return error_response(f"请求格式不正确：{e}")
         if not isinstance(body, dict):
-            return error_response("请求格式不正确", 400)
+            return error_response("请求格式不正确")
         op = str(body.get("op") or "").strip().lower()
         raw_path = body.get("path") or "/"
         name = self._clean_view_name(body.get("name"))
@@ -424,12 +424,12 @@ class BaiduNetdiskPlugin(Star):
             pwd = str(body.get("pwd") or "").strip()
             surl, pwd = self._normalize_link(link, pwd)
             if not surl:
-                return error_response("无法识别百度网盘分享链接", 400)
+                return error_response("无法识别百度网盘分享链接")
             if not _init_bpcs():
-                return error_response("百度网盘未登录：请先在聊天里完成 /pan login", 400)
+                return error_response("百度网盘未登录：请先在聊天里完成 /pan login")
             key = f"view:share:{surl}"
             if key in self._active_downloads or key in self._pending_jobs:
-                return error_response("该分享正在下载中", 400)
+                return error_response("该分享正在下载中")
             self._spawn_background_job(
                 self._job_view_share_download(surl, pwd), key, "webui", f"分享 {surl}")
             return json_response({"ok": True, "message": "已开始解析并下载整个分享，完成后会出现在「最近下载」"})
@@ -437,60 +437,60 @@ class BaiduNetdiskPlugin(Star):
         if op.startswith("cloud_"):
             path = self._normalize_view_path(raw_path)
             if path is None:
-                return error_response("路径不合法", 400)
+                return error_response("路径不合法")
             if path == "/" and op in ("cloud_download", "cloud_delete", "cloud_rename"):
-                return error_response("不能对根目录执行该操作", 400)
+                return error_response("不能对根目录执行该操作")
             if op == "cloud_download":
                 self._view_last_error = ""
                 if not _init_bpcs():
-                    return error_response("百度网盘未登录：请先在聊天里完成 /pan login 再下载", 400)
+                    return error_response("百度网盘未登录：请先在聊天里完成 /pan login 再下载")
                 err = self._start_view_download(path)
                 if err:
-                    return error_response(err, 400)
+                    return error_response(err)
                 return json_response({"ok": True, "message": "已开始下载，完成后会出现在「最近下载」，可用 /pan send 发送"})
             if op in ("cloud_delete", "cloud_rename", "cloud_mkdir"):
                 if op == "cloud_delete":
                     result = await asyncio.to_thread(delete_cloud_items, [path])
                 elif op == "cloud_rename":
                     if not name:
-                        return error_response("新名称不合法", 400)
+                        return error_response("新名称不合法")
                     result = await asyncio.to_thread(rename_cloud_item, path, str(body.get("fs_id") or ""), name)
                 else:
                     if not name:
-                        return error_response("文件夹名不合法", 400)
+                        return error_response("文件夹名不合法")
                     result = await asyncio.to_thread(create_cloud_folder, path, name)
                 if "error" in result:
-                    return error_response(str(result["error"]), 400)
+                    return error_response(str(result["error"]))
                 return json_response({"ok": True})
-            return error_response("未知操作", 400)
+            return error_response("未知操作")
         if op == "local_delete":
             local = self._local_action_path(raw_path)
             if not local:
-                return error_response("文件不存在或不在下载目录内", 400)
+                return error_response("文件不存在或不在下载目录内")
             try:
                 os.remove(local)
             except OSError as e:
-                return error_response(f"删除失败：{e}", 400)
+                return error_response(f"删除失败：{e}")
             self._view_recent_cache = None
             return json_response({"ok": True})
         if op == "local_rename":
             local = self._local_action_path(raw_path)
             if not local:
-                return error_response("文件不存在或不在下载目录内", 400)
+                return error_response("文件不存在或不在下载目录内")
             if not name:
-                return error_response("新名称不合法", 400)
+                return error_response("新名称不合法")
             target = os.path.join(os.path.dirname(local), name)
             if not _is_inside_download_dir(target):
-                return error_response("目标路径不合法", 400)
+                return error_response("目标路径不合法")
             if os.path.exists(target):
-                return error_response("同名文件已存在", 400)
+                return error_response("同名文件已存在")
             try:
                 os.rename(local, target)
             except OSError as e:
-                return error_response(f"重命名失败：{e}", 400)
+                return error_response(f"重命名失败：{e}")
             self._view_recent_cache = None
             return json_response({"ok": True, "path": target})
-        return error_response("未知操作", 400)
+        return error_response("未知操作")
 
     def _auto_login_bduss(self, bduss: str) -> None:
         time.sleep(2)  # 等待 _init_bpcs 先跑完
