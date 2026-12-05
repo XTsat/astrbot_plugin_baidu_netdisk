@@ -6,6 +6,7 @@ then send via AstrBot's platform adapters.
 
 import asyncio
 import base64
+import hashlib
 import json as _json
 import os
 import queue
@@ -439,6 +440,7 @@ class BaiduNetdiskPlugin(Star):
         """视图里下载分享中的某一项：按 fs_id 精准转存到独立临时目录后下载（不发聊天消息）。"""
         uid = "webui"
         dl_key = f"view:share-item:{surl}:{path}"
+        cloud_dir = ""
         try:
             if not _ensure_bpcs_exe():
                 install_err = await self._ensure_bpcs_ready()
@@ -458,8 +460,14 @@ class BaiduNetdiskPlugin(Star):
             if not item:
                 self._view_last_error = f"分享中找不到「{path}」，请重新解析"
                 return
-            # 独立临时目录：多个分享同时下载也不会互相覆盖，且不影响用户自己的转存目录
-            cloud_dir = f"{self._cloud_dir_for(uid)}/view-{uuid.uuid4().hex[:8]}"
+            # 同一分享项固定用同一个临时目录：重复下载不再每次都新建 view-xxxx；
+            # 转存前先清掉旧目录，避免里面留着上一次的转存副本。
+            digest = hashlib.sha1(f"{surl}|{path}".encode("utf-8")).hexdigest()[:8]
+            cloud_dir = f"{self._cloud_dir_for(uid)}/view-{digest}"
+            try:
+                await asyncio.to_thread(delete_cloud_items, [cloud_dir])
+            except Exception as e:
+                logger.warning(f"[baidu_netdisk] ⚠️ 清理旧临时目录失败 {cloud_dir}: {e}")
             tr = await asyncio.to_thread(_transfer_via_api, surl, pwd, cloud_dir,
                                          [str(item.get("fs_id") or "")])
             if "error" in tr:
@@ -512,6 +520,14 @@ class BaiduNetdiskPlugin(Star):
         except Exception as e:
             logger.error(f"[baidu_netdisk] ❌ 视图分享项下载任务异常: {e}")
             self._view_last_error = f"分享项下载任务异常：{e}"
+        finally:
+            if cloud_dir:
+                # 临时目录只服务于本次下载：结束（成功/失败/取消）后删除，避免网盘里越积越多
+                try:
+                    await asyncio.to_thread(delete_cloud_items, [cloud_dir])
+                    _cloud_dirs_drop([cloud_dir])
+                except Exception as e:
+                    logger.warning(f"[baidu_netdisk] ⚠️ 清理临时目录失败 {cloud_dir}: {e}")
 
     async def _job_view_qr_login(self, capture: object) -> None:
         """后台跑现有扫码登录流程，把消息收进 capture，供视图轮询显示。"""
@@ -1595,6 +1611,40 @@ class BaiduNetdiskPlugin(Star):
         except OSError as e:
             logger.warning(f"[baidu_netdisk] ⚠️ 删除本地文件失败 {path}: {e}")
 
+    def _cleanup_view_temp_dirs(self) -> int:
+        """扫描转存目录下残留的 view-* 临时目录并删除（历史版本每次下载都会新建一个）。"""
+        base = str(state.cloud_save_dir or "").rstrip("/")
+        if not base:
+            return 0
+        top = list_my_disk(base)
+        if "error" in top:
+            logger.warning(f"[baidu_netdisk] ⚠️ 扫描临时目录失败: {top['error']}")
+            return 0
+        candidates: list[str] = []
+        for item in top.get("items") or []:
+            if not item.get("is_dir"):
+                continue
+            name = str(item.get("name") or "")
+            if name.startswith("view-"):
+                candidates.append(str(item.get("path") or ""))
+                continue
+            sub = list_my_disk(str(item.get("path") or ""))
+            if "error" in sub:
+                continue
+            for child in sub.get("items") or []:
+                if child.get("is_dir") and str(child.get("name") or "").startswith("view-"):
+                    candidates.append(str(child.get("path") or ""))
+        removed = 0
+        for path in [p for p in candidates if p]:
+            result = delete_cloud_items([path])
+            if "error" not in result:
+                removed += 1
+            else:
+                logger.warning(f"[baidu_netdisk] ⚠️ 删除临时目录失败 {path}: {result['error']}")
+        if removed:
+            logger.info(f"[baidu_netdisk] 已清理 {removed} 个 view-* 临时目录")
+        return removed
+
     def _cleanup_cloud(self, days: int = 0) -> int:
         """删除插件登记过的网盘转存/临时目录；days>0 时只删超过这么多天的。"""
         dirs = _cloud_dirs_load()
@@ -2526,7 +2576,7 @@ class BaiduNetdiskPlugin(Star):
                 "/pan status  查看自己进行中的下载进度（百分比按本地文件大小估算）",
                 "/pan status all  管理员查看所有用户的下载 / 转存任务",
                 "/pan send [序号]  重新发送本地最近下载的文件（不带序号查看列表）",
-                "/pan clean local|cloud|all  清理本地 / 网盘临时文件（仅管理员）",
+                "/pan clean local|cloud|temp|all  清理本地 / 网盘临时文件（仅管理员）",
                 "/pan resume [序号]  继续未完成的下载（不带序号查看列表）",
                 "/pan quota [用户ID]  查看今日下载次数与流量（管理员可查他人；reset 重置）",
                 "/pan pick <描述>  让模型从目录里按描述挑选并下载，如 /pan pick 下载所有 PDF",
@@ -2720,18 +2770,26 @@ class BaiduNetdiskPlugin(Star):
                 return
             if target in ("cloud", "网盘"):
                 count = await asyncio.to_thread(self._cleanup_cloud, 0)
-                yield event.plain_result(f"✅ 网盘清理完成：删除 {count} 个插件临时目录")
+                views = await asyncio.to_thread(self._cleanup_view_temp_dirs)
+                yield event.plain_result(
+                    f"✅ 网盘清理完成：删除 {count} 个插件临时目录、{views} 个 view-* 临时目录")
+                return
+            if target in ("temp", "临时"):
+                views = await asyncio.to_thread(self._cleanup_view_temp_dirs)
+                yield event.plain_result(f"✅ 已清理 {views} 个 view-* 临时目录")
                 return
             if target in ("all", "全部"):
                 local_count = await asyncio.to_thread(_cleanup_local_dir)
                 cloud_count = await asyncio.to_thread(self._cleanup_cloud, 0)
+                views = await asyncio.to_thread(self._cleanup_view_temp_dirs)
                 yield event.plain_result(
-                    f"✅ 清理完成：本地 {local_count} 个文件/临时文件，网盘 {cloud_count} 个临时目录")
+                    f"✅ 清理完成：本地 {local_count} 个文件/临时文件，网盘 {cloud_count} 个临时目录、{views} 个 view-* 目录")
                 return
             yield event.plain_result(
                 "用法: /pan clean local|cloud|all\n"
                 "  local  清理插件下载到本地的文件与过期临时文件\n"
                 "  cloud  清理插件在网盘里创建的转存/临时目录\n"
+                "  temp   只清理残留的 view-* 临时目录\n"
                 "  all    两者都清理（仅管理员可用）")
             return
 
