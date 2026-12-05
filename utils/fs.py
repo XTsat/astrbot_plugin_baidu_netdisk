@@ -330,11 +330,14 @@ def _snapshot_local_files(root: str) -> dict:
 def _recent_files(root: str, limit: int = 50, max_scan: int = 3000, bucket: str = "") -> list:
     """按修改时间倒序收集目录下最近的若干文件（供 WebUI 视图与 /pan send 使用）。
 
-    bucket 非空时只收该隔离子目录下的文件（普通用户只能看到/重发自己的文件）；
-    只做展示用途：限制扫描数量，避免下载目录很大时把请求拖住。"""
+    bucket 非空时只收该隔离子目录下的文件（普通用户只能看到/重发自己的文件）。
+    `.BaiduPCS-Go-downloading` 是 BPCS 的下载临时文件：同一路径已有正式文件时并入正式
+    文件并标记 partial，不单独占一条记录；只有正式文件不存在时才单独展示。"""
     if not root or not os.path.isdir(root):
         return []
-    found: list[dict] = []
+    suffix = ".BaiduPCS-Go-downloading"
+    found: dict[str, dict] = {}
+    temps: dict[str, dict] = {}
     scanned = 0
     for cur, _dirs, names in os.walk(root):
         if bucket and not _path_in_bucket(cur, bucket):
@@ -348,14 +351,26 @@ def _recent_files(root: str, limit: int = 50, max_scan: int = 3000, bucket: str 
                 st = os.stat(path)
             except OSError:
                 continue
-            partial = name.endswith(".BaiduPCS-Go-downloading")
-            display = name[:-len(".BaiduPCS-Go-downloading")] if partial else name
-            found.append({"name": display, "path": path, "size": st.st_size,
-                          "mtime": st.st_mtime, "partial": partial})
+            if name.endswith(suffix):
+                final_path = path[:-len(suffix)]
+                temps[final_path] = {
+                    "name": os.path.basename(final_path), "path": path,
+                    "size": st.st_size, "mtime": st.st_mtime, "partial": True,
+                }
+            else:
+                found[path] = {
+                    "name": name, "path": path, "size": st.st_size,
+                    "mtime": st.st_mtime, "partial": False,
+                }
         if scanned > max_scan:
             break
-    found.sort(key=lambda item: item["mtime"], reverse=True)
-    return found[:max(0, int(limit))]
+    for final_path, temp_entry in temps.items():
+        if final_path in found:
+            found[final_path]["partial"] = True
+        else:
+            found[final_path] = temp_entry
+    ordered = sorted(found.values(), key=lambda item: item["mtime"], reverse=True)
+    return ordered[:max(0, int(limit))]
 
 def _collect_files_under(root: str) -> list:
     """收集目录下所有文件为 {path, name, size}。"""
