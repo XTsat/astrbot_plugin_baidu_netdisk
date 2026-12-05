@@ -42,7 +42,7 @@ from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, migrate_flat_config
 from .utils.bpcs import _first_bpcs_user, _init_bpcs, _load_bpcs_config, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
-from .utils.fs import _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _user_bucket
+from .utils.fs import _expected_lookup, _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
 from .utils.link import parse_share_link
 from .utils.size import _format_size
@@ -255,6 +255,12 @@ class BaiduNetdiskPlugin(Star):
                 str(item.get("name") or "") in active_names
                 or any(d and item_path.startswith(d.rstrip("/") + os.sep) for d in active_dirs)
             )
+            meta = {} if item.get("partial") else _expected_lookup(item_path)
+            expected = int(meta.get("expected") or 0)
+            item["expected"] = expected
+            item["incomplete"] = bool(expected > 0 and int(item.get("size") or 0) < expected * 0.995
+                                      and not item["active"])
+            item["can_resume"] = bool(item["incomplete"] and meta.get("resume"))
         tool_ready = _ensure_bpcs_exe()
         login = bool(_init_bpcs()) if tool_ready else False
         account = ""
@@ -342,7 +348,8 @@ class BaiduNetdiskPlugin(Star):
             self._set_download_phase(dl_key, "下载中")
             prog_q = queue.Queue()
             dl_future = guard.start(
-                download_from_cloud, path, self._get_max_mb(), prog_q, "", "", True, False)
+                download_from_cloud, path, self._get_max_mb(), prog_q, "", "", True, False,
+                {"kind": "cloud", "path": path})
             info = None
             while not dl_future.done():
                 info, _text = _next_progress(prog_q, info)
@@ -412,8 +419,12 @@ class BaiduNetdiskPlugin(Star):
                     return
             cached = self._cache_get(uid)
             if cached.get("surl") != surl:
-                self._view_last_error = "分享已切换，请重新解析后再下载"
-                return
+                # 插件重载 / 缓存被淘汰后，续下按钮仍要能工作：按记录里的链接重新解析一次
+                relisted = await asyncio.to_thread(self._transfer_and_list, surl, pwd, uid)
+                if "error" in relisted:
+                    self._view_last_error = str(relisted["error"])
+                    return
+                cached = self._cache_get(uid)
             item = next((it for it in cached.get("items") or [] if it.get("path") == path), None)
             if not item:
                 self._view_last_error = f"分享中找不到「{path}」，请重新解析"
@@ -437,7 +448,8 @@ class BaiduNetdiskPlugin(Star):
                 prog_q = queue.Queue()
                 dl_future = guard.start(
                     download_from_cloud, str(item.get("name") or ""), self._get_max_mb(), prog_q,
-                    cloud_dir, "", False, True)
+                    cloud_dir, "", False, True,
+                    {"kind": "share", "surl": surl, "pwd": pwd, "path": path, "total": total})
                 info = None
                 while not dl_future.done():
                     info, _text = _next_progress(prog_q, info)
@@ -554,6 +566,23 @@ class BaiduNetdiskPlugin(Star):
                 return error_response(str(result["error"]))
             self._view_vip_cache = None
             return json_response({"ok": True, "message": "已退出登录"})
+
+        if op == "resume_download":
+            local = str(body.get("path") or "").strip()
+            meta = _expected_lookup(local)
+            resume = meta.get("resume") or {}
+            kind = str(resume.get("kind") or "")
+            if kind == "cloud":
+                err = self._start_view_download(str(resume.get("path") or ""))
+            elif kind == "share":
+                err = self._start_view_share_item_download(
+                    str(resume.get("surl") or ""), str(resume.get("pwd") or ""),
+                    str(resume.get("path") or ""), int(meta.get("expected") or 0))
+            else:
+                return error_response("这个文件没有可用的续下信息，请在聊天里重新发起下载")
+            if err:
+                return error_response(err)
+            return json_response({"ok": True, "message": "已重新开始下载，完成后会出现在「最近下载」"})
 
         if op == "share_parse":
             self._view_last_error = ""

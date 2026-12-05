@@ -11,7 +11,7 @@ from ..domain.constants import _BPCS_EXE_NAME, BPCS_PATH, DEFAULT_CLOUD_SAVE_DIR
 from ..domain.state import state
 from ..utils.bpcs import _bpcs_env, _get_account_folder, _run_bpcs
 from ..utils.config import cfg_get
-from ..utils.fs import _collect_files_in_named_dirs, _collect_files_under, _collect_new_files, _is_inside_download_dir, _manifest_add, _path_in_bucket, _snapshot_local_files, _validate_remote_path
+from ..utils.fs import _collect_files_in_named_dirs, _collect_files_under, _collect_new_files, _expected_record, _is_inside_download_dir, _manifest_add, _path_in_bucket, _snapshot_local_files, _validate_remote_path
 from ..utils.size import _parse_size_bytes, _size_matches
 from .panapi import _parse_ls_line
 
@@ -94,7 +94,7 @@ def _dir_size(path: str) -> int:
 
 def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue.Queue" = None,
                         cloud_dir: str = "", bucket: str = "", absolute: bool = False,
-                        delete_remote: bool = True) -> dict:
+                        delete_remote: bool = True, resume: dict | None = None) -> dict:
     """从网盘下载指定路径的文件或文件夹（不转存，直接下载已有文件）。
 
     cloud_dir: 网盘目录，留空则用全局 state.cloud_save_dir（调用方通常传本用户的转存子目录）。
@@ -202,6 +202,14 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
         except Exception:
             local_hint = ""
         progress_queue.put(("_info", file_name, file_size, "", 0, local_hint))
+    if not is_dir and file_size > 0:
+        try:
+            expect_paths = _local_candidates(full_path, file_name)
+        except Exception:
+            expect_paths = []
+        if not expect_paths:
+            expect_paths = [os.path.join(state.download_dir or "", file_name)]
+        _expected_record(expect_paths, file_size, resume)
     # 文件夹下载前先记录本地已有文件，下载完成后据此精确归属「本次产生」的文件
     before_files = _snapshot_local_files(state.download_dir) if is_dir else {}
     # 文件夹没有单文件大小：按「下载前后本地目录增长」估算进度，先记一份目录体积基线

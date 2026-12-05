@@ -849,6 +849,16 @@ button.file-row {
   color: var(--brand);
 }
 
+.icon-btn.is-primary {
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  font-weight: 600;
+}
+
+[data-theme="dark"] .icon-btn.is-primary {
+  color: var(--brand);
+}
+
 .icon-btn.is-danger:hover {
   background: rgba(229, 72, 77, 0.14);
   color: var(--danger);

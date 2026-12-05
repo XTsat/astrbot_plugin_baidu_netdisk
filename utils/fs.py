@@ -117,6 +117,38 @@ def _clean_notices(data: object) -> dict:
     return {str(k): [str(t) for t in v] for k, v in data.items()
             if isinstance(v, list) and v}
 
+_EXPECTED_PATH = os.path.join(os.path.dirname(_MANIFEST_PATH), "download_expected.json")
+_EXPECTED_LOCK = threading.Lock()
+
+def _expected_load() -> dict:
+    data = _read_json(_EXPECTED_PATH, {})
+    files = data.get("files") if isinstance(data, dict) else {}
+    return files if isinstance(files, dict) else {}
+
+def _expected_lookup(path: str) -> dict:
+    meta = _expected_load().get(path)
+    return dict(meta) if isinstance(meta, dict) else {}
+
+def _expected_record(paths: list, expected: int, resume: dict | None = None) -> None:
+    """下载开始前登记「本地路径 → 预期大小 + 续下信息」，供识别未完成文件与重新下载。"""
+    expected = int(expected or 0)
+    clean = [p for p in paths if p and _is_inside_download_dir(p)]
+    if expected <= 0 or not clean:
+        return
+
+    def _update(current: object) -> dict:
+        files = current.get("files") if isinstance(current, dict) else {}
+        files = dict(files) if isinstance(files, dict) else {}
+        now = time.time()
+        for path in clean:
+            files[path] = {"expected": expected, "resume": resume or {}, "updated": now}
+        # 只保留 30 天内登记过的条目，避免清单无限增长
+        files = {p: v for p, v in files.items()
+                 if isinstance(v, dict) and now - float(v.get("updated") or 0) < 30 * 86400}
+        return {"files": files}
+
+    _write_json_locked(_EXPECTED_PATH, _EXPECTED_LOCK, _update, "save expected sizes")
+
 def _manifest_load() -> set:
     """读取本插件下载过的文件清单。"""
     data = _read_json(_MANIFEST_PATH, set())

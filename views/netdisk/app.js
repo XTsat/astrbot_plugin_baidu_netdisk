@@ -488,17 +488,24 @@ function renderRecent(files) {
     return;
   }
   els.recentList.innerHTML = `<div class="file-list">${files.map((file) => {
+    const incomplete = Boolean(file.incomplete || file.partial);
     const badge = file.active
       ? `<span class="file-badge is-active">下载中</span>`
-      : (file.partial ? `<span class="file-badge is-partial">未完成</span>` : "");
-    const actions = file.active
-      ? `<span class="file-badge-hint">完成后可操作</span>`
-      : `<div class="row-actions">
-          ${file.partial ? "" : `<button class="icon-btn" type="button" data-act="local_rename"
-            data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">重命名</button>`}
-          <button class="icon-btn is-danger" type="button" data-act="local_delete"
-            data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">删除</button>
-        </div>`;
+      : (incomplete ? `<span class="file-badge is-partial">未完成</span>` : "");
+    let actions = "";
+    if (file.active) {
+      actions = `<span class="file-badge-hint">完成后可操作</span>`;
+    } else {
+      const resumeBtn = file.can_resume
+        ? `<button class="icon-btn is-primary" type="button" data-act="resume_download"
+             data-path="${escapeHtml(file.path)}">继续下载</button>`
+        : "";
+      const renameBtn = incomplete ? "" : `<button class="icon-btn" type="button" data-act="local_rename"
+             data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">重命名</button>`;
+      const deleteBtn = `<button class="icon-btn is-danger" type="button" data-act="local_delete"
+             data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">删除</button>`;
+      actions = `<div class="row-actions">${resumeBtn}${renameBtn}${deleteBtn}</div>`;
+    }
     return `
     <div class="file-row">
       <span class="file-icon" aria-hidden="true">${fileIcon(file.name, false)}</span>
@@ -682,6 +689,10 @@ async function handleLocalAction(button) {
   const act = button.dataset.act || "";
   const path = button.dataset.path || "";
   const name = button.dataset.name || "";
+  if (act === "resume_download") {
+    await runAction("resume_download", { path });
+    return;
+  }
   if (act === "local_rename") {
     const newName = await promptAction("重命名本地文件", `将「${name}」重命名为：`, name);
     if (!newName || newName === name) return;
