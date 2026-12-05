@@ -452,6 +452,8 @@ function renderActive(tasks) {
     const current = Number(task.current) || 0;
     const speed = Number(task.speed) || 0;
     const speedReady = Boolean(task.speed_ready) || speed > 0;
+    const eta = Number(task.eta) || 0;
+    const etaText = eta > 0 ? ` · 剩余 ${formatElapsed(eta)}` : "";
     const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
     const active = task.phase === "下载中";
     const speedText = speed > 0 ? ` · ${formatSize(speed)}/s` : "";
@@ -466,7 +468,7 @@ function renderActive(tasks) {
           ? `<div class="task-speed">0 B/s</div>`
           : `<div class="task-speed is-idle">测速中…</div>`);
       side = `<div class="task-percent">${percent.toFixed(1)}%</div>
-         <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}</div>${speedLine}`;
+         <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}${escapeHtml(etaText)}</div>${speedLine}`;
     } else if (active && current > 0) {
       const speedLine = speed > 0
         ? `<div class="task-speed">${escapeHtml(formatSize(speed))}/s</div>`

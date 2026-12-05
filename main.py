@@ -234,6 +234,7 @@ class BaiduNetdiskPlugin(Star):
             started = float(info.get("started") or 0.0)
             current, total, speed = self._download_entry_progress(info)
             percent = round(min(current / total * 100.0, 100.0), 1) if total > 0 and current > 0 else 0.0
+            eta = int((total - current) / speed) if total > 0 and current < total and speed > 0 else 0
             active.append({
                 "uid": str(info.get("uid") or ""),
                 "label": str(info.get("label") or "下载任务"),
@@ -244,6 +245,7 @@ class BaiduNetdiskPlugin(Star):
                 "total": total,
                 "speed": round(speed, 1),
                 "speed_ready": "last_speed" in info,
+                "eta": eta,
             })
         now = time.monotonic()
         cache = self._view_recent_cache
@@ -1115,6 +1117,15 @@ class BaiduNetdiskPlugin(Star):
             entry["phase"] = phase
 
     @staticmethod
+    def _format_duration(seconds: float) -> str:
+        total = max(0, int(seconds))
+        if total >= 3600:
+            return f"{total // 3600}h{total % 3600 // 60}m"
+        if total >= 60:
+            return f"{total // 60}m{total % 60}s"
+        return f"{total}s"
+
+    @staticmethod
     def _local_dir_size(path: str) -> int:
         """统计目录下已下载的字节数（文件夹下载的进度用）。"""
         if not path or not os.path.isdir(path):
@@ -1212,7 +1223,10 @@ class BaiduNetdiskPlugin(Star):
                 if total > 0 and current > 0:
                     pct = min(current / total * 100, 100.0)
                     speed_txt = f" · {_format_size(str(speed))}/s" if speed > 0 else ""
-                    seg.append(f"{pct:.1f}%（{_format_size(str(current))} / {_format_size(str(total))}{speed_txt}）")
+                    eta_txt = ""
+                    if speed > 0 and current < total:
+                        eta_txt = f" · 剩余 {self._format_duration((total - current) / speed)}"
+                    seg.append(f"{pct:.1f}%（{_format_size(str(current))} / {_format_size(str(total))}{speed_txt}{eta_txt}）")
                 elif current > 0:
                     seg.append(f"已下载 {_format_size(str(current))}")
                 else:
