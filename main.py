@@ -261,7 +261,7 @@ class BaiduNetdiskPlugin(Star):
                 str(item.get("name") or "") in active_names
                 or any(d and item_path.startswith(d.rstrip("/") + os.sep) for d in active_dirs)
             )
-            meta = {} if item.get("partial") else _expected_lookup(item_path)
+            meta = _expected_lookup(item_path)
             expected = int(meta.get("expected") or 0)
             item["expected"] = expected
             item["incomplete"] = bool(expected > 0 and int(item.get("size") or 0) < expected * 0.995
@@ -1346,11 +1346,13 @@ class BaiduNetdiskPlugin(Star):
             accepted.append(path)
         return accepted, skipped
 
-    def _local_files_for_user(self, uid: str, admin: bool, limit: int = 20) -> list[dict]:
+    def _local_files_for_user(self, uid: str, admin: bool, limit: int = 20,
+                              include_partial: bool = False) -> list[dict]:
         """本地最近下载文件：普通用户只看到自己 bucket 下的，管理员看全部。"""
         bucket = "" if admin else _user_bucket(uid)
-        files = [f for f in _recent_files(state.download_dir or "", limit, bucket=bucket)
-                 if not f.get("partial")]  # 重发只允许完整文件，下载中临时文件不提供
+        files = _recent_files(state.download_dir or "", limit, bucket=bucket)
+        if not include_partial:
+            files = [f for f in files if not f.get("partial")]  # 重发只允许完整文件
         if not admin and bucket:
             # 双保险：即使目录结构异常，也只保留落在自己 bucket 里的文件
             files = [f for f in files if _path_in_bucket(os.path.dirname(f["path"]), bucket)]
@@ -1359,7 +1361,7 @@ class BaiduNetdiskPlugin(Star):
     def _resume_candidates(self, uid: str, admin: bool, limit: int = 20) -> list[dict]:
         """未完成的本地文件（实际大小小于下载前登记的云端大小）。"""
         out = []
-        for item in self._local_files_for_user(uid, admin, limit):
+        for item in self._local_files_for_user(uid, admin, limit, include_partial=True):
             meta = _expected_lookup(str(item.get("path") or ""))
             expected = int(meta.get("expected") or 0)
             if expected > 0 and int(item.get("size") or 0) < expected * 0.995:
