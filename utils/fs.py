@@ -117,6 +117,64 @@ def _clean_notices(data: object) -> dict:
     return {str(k): [str(t) for t in v] for k, v in data.items()
             if isinstance(v, list) and v}
 
+_USAGE_PATH = os.path.join(os.path.dirname(_MANIFEST_PATH), "user_usage.json")
+_USAGE_LOCK = threading.Lock()
+
+def _usage_day() -> str:
+    return time.strftime("%Y-%m-%d")
+
+def _usage_load() -> dict:
+    data = _read_json(_USAGE_PATH, {})
+    days = data.get("days") if isinstance(data, dict) else {}
+    return days if isinstance(days, dict) else {}
+
+def _usage_get(uid: str) -> dict:
+    """当天该用户的下载次数与字节数。"""
+    day = _usage_load().get(_usage_day()) or {}
+    item = day.get(str(uid)) if isinstance(day, dict) else None
+    if not isinstance(item, dict):
+        return {"count": 0, "bytes": 0}
+    return {"count": int(item.get("count") or 0), "bytes": int(item.get("bytes") or 0)}
+
+def _usage_add(uid: str, count: int = 0, bytes: int = 0) -> dict:
+    """累加当天用量；只保留最近 31 天，避免统计文件无限增长。"""
+    uid = str(uid or "")
+    if not uid or (count <= 0 and bytes <= 0):
+        return _usage_get(uid)
+    today = _usage_day()
+
+    def _update(current: object) -> dict:
+        days = current.get("days") if isinstance(current, dict) else {}
+        days = dict(days) if isinstance(days, dict) else {}
+        day = days.get(today) if isinstance(days.get(today), dict) else {}
+        entry = day.get(uid) if isinstance(day.get(uid), dict) else {}
+        entry["count"] = int(entry.get("count") or 0) + max(0, int(count))
+        entry["bytes"] = int(entry.get("bytes") or 0) + max(0, int(bytes))
+        day[uid] = entry
+        days[today] = day
+        keep = sorted(days)[-31:]
+        return {"days": {k: days[k] for k in keep}}
+
+    _write_json_locked(_USAGE_PATH, _USAGE_LOCK, _update, "save user usage")
+    return _usage_get(uid)
+
+def _usage_reset(uid: str) -> None:
+    """清空该用户当天的统计（管理员排查/临时放行用）。"""
+    uid = str(uid or "")
+    if not uid:
+        return
+    today = _usage_day()
+
+    def _update(current: object) -> dict:
+        days = current.get("days") if isinstance(current, dict) else {}
+        days = dict(days) if isinstance(days, dict) else {}
+        day = days.get(today) if isinstance(days.get(today), dict) else {}
+        day.pop(uid, None)
+        days[today] = day
+        return {"days": days}
+
+    _write_json_locked(_USAGE_PATH, _USAGE_LOCK, _update, "reset user usage")
+
 _CLOUD_DIRS_PATH = os.path.join(os.path.dirname(_MANIFEST_PATH), "cloud_dirs.json")
 _CLOUD_DIRS_LOCK = threading.Lock()
 

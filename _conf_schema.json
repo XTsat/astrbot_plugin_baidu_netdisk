@@ -41,6 +41,18 @@
         "hint": "填入用户 ID，多个用逗号或空格分隔；非空时只有名单内用户可用（插件管理员不受限，黑名单优先）",
         "default": ""
       },
+      "user_daily_limit": {
+        "type": "int",
+        "description": "每用户每日下载次数",
+        "hint": "0=不限制；达到上限后拒绝该用户当天的新下载（按服务器本地日期统计）",
+        "default": 0
+      },
+      "user_daily_mb": {
+        "type": "int",
+        "description": "每用户每日下载流量（MB）",
+        "hint": "0=不限制；按实际下载到本地的文件大小累计，达到上限后拒绝该用户当天的新下载",
+        "default": 0
+      },
       "plugin_admins": {
         "type": "string",
         "description": "插件管理员",

@@ -42,7 +42,7 @@ from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, migrate_flat_config
 from .utils.bpcs import _first_bpcs_user, _init_bpcs, _load_bpcs_config, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
-from .utils.fs import _cleanup_local_dir, _cloud_dirs_drop, _cloud_dirs_load, _cloud_dirs_record, _expected_lookup, _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _user_bucket
+from .utils.fs import _cleanup_local_dir, _cloud_dirs_drop, _cloud_dirs_load, _cloud_dirs_record, _expected_lookup, _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _usage_add, _usage_get, _usage_reset, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
 from .utils.link import parse_share_link
 from .utils.size import _format_size
@@ -51,6 +51,10 @@ try:
     from astrbot.api.event import MessageChain
 except ImportError:  # 兼容旧版 AstrBot
     from astrbot.core.message.message_event_result import MessageChain
+
+
+class _QuotaExceededError(Exception):
+    """用户当日下载配额用尽（次数或流量）。"""
 
 
 @register(
@@ -155,6 +159,9 @@ class BaiduNetdiskPlugin(Star):
             logger.info(f"[baidu_netdisk] blacklist: {self._blacklist}")
         if self._whitelist:
             logger.info(f"[baidu_netdisk] whitelist: {self._whitelist}")
+        # 每用户每日配额：0 = 不限制
+        self._user_daily_limit = _config_int(self.config, "user_daily_limit", 0, minimum=0)
+        self._user_daily_mb = _config_int(self.config, "user_daily_mb", 0, minimum=0)
 
         # 插件管理员：不是机器人管理员也能使用 /pan login、/pan pcs 等管理类命令
         aw = str(cfg_get(self.config, "plugin_admins", "")).strip()
@@ -350,6 +357,10 @@ class BaiduNetdiskPlugin(Star):
         except _DuplicateDownloadError:
             logger.warning(f"[baidu_netdisk] ⚠️ 视图下载重复: {path}")
             return
+        except _QuotaExceededError as e:
+            logger.warning(f"[baidu_netdisk] ⚠️ 视图下载超出配额: {e}")
+            self._view_last_error = str(e)
+            return
         dl_future: asyncio.Future | None = None
         try:
             if not _ensure_bpcs_exe():
@@ -362,7 +373,7 @@ class BaiduNetdiskPlugin(Star):
             prog_q = queue.Queue()
             dl_future = guard.start(
                 download_from_cloud, path, self._get_max_mb(), prog_q, "", "", True, False,
-                {"kind": "cloud", "path": path}, self._download_controls.get(dl_key))
+                {"kind": "cloud", "path": path}, self._download_controls.get(dl_key), uid)
             info = None
             while not dl_future.done():
                 info, _text = _next_progress(prog_q, info)
@@ -456,6 +467,10 @@ class BaiduNetdiskPlugin(Star):
             except _DuplicateDownloadError:
                 logger.warning(f"[baidu_netdisk] ⚠️ 视图分享项下载重复: {path}")
                 return
+            except _QuotaExceededError as e:
+                logger.warning(f"[baidu_netdisk] ⚠️ 视图分享项超出配额: {e}")
+                self._view_last_error = str(e)
+                return
             dl_future: asyncio.Future | None = None
             try:
                 self._set_download_phase(dl_key, "下载中")
@@ -464,7 +479,7 @@ class BaiduNetdiskPlugin(Star):
                     download_from_cloud, str(item.get("name") or ""), self._get_max_mb(), prog_q,
                     cloud_dir, "", False, True,
                     {"kind": "share", "surl": surl, "pwd": pwd, "path": path, "total": total},
-                    self._download_controls.get(dl_key))
+                    self._download_controls.get(dl_key), uid)
                 info = None
                 while not dl_future.done():
                     info, _text = _next_progress(prog_q, info)
@@ -835,6 +850,19 @@ class BaiduNetdiskPlugin(Star):
                 return "", pwd, uid, blocked, cached
         return surl, pwd, uid, "", cached
 
+    def _quota_error(self, uid: str) -> str:
+        """检查用户当天配额；超限返回提示文案，未超限返回空串。"""
+        if self._user_daily_limit <= 0 and self._user_daily_mb <= 0:
+            return ""
+        usage = _usage_get(uid)
+        if self._user_daily_limit > 0 and usage["count"] >= self._user_daily_limit:
+            return (f"今日下载次数已达上限（{self._user_daily_limit} 次），"
+                    "请明天再试或联系管理员调整配额")
+        if self._user_daily_mb > 0 and usage["bytes"] >= self._user_daily_mb * 1024 * 1024:
+            return (f"今日下载流量已达上限（{self._user_daily_mb} MB），"
+                    "请明天再试或联系管理员调整配额")
+        return ""
+
     async def _begin_download(self, uid: str, dl_key: str, label: str = "") -> tuple[_DownloadGuard, bool]:
         """占住该用户的串行锁与全局下载通道，并登记去重键；返回 (守卫, 本次是否排队)。
 
@@ -844,6 +872,9 @@ class BaiduNetdiskPlugin(Star):
         同一去重键已有在途任务时抛 _DuplicateDownloadError。"""
         if dl_key in self._active_downloads:
             raise _DuplicateDownloadError()
+        quota_err = self._quota_error(uid)
+        if quota_err:
+            raise _QuotaExceededError(quota_err)
         self._active_downloads[dl_key] = uid
         self._download_controls[dl_key] = DownloadControl()
         lock = self._user_download_lock(uid)
@@ -883,6 +914,7 @@ class BaiduNetdiskPlugin(Star):
             if got_lock:
                 lock.release()
             raise
+        _usage_add(uid, count=1)
         entry = self._download_status.get(dl_key)
         if entry is not None:
             entry["phase"] = "转存中"
@@ -2125,6 +2157,10 @@ class BaiduNetdiskPlugin(Star):
                 logger.warning(f"[baidu_netdisk] ⚠️ 重复下载请求已忽略: {dl_key}")
                 await self._notify_user(event, _MSG_BUSY)
                 return
+            except _QuotaExceededError as e:
+                logger.warning(f"[baidu_netdisk] ⚠️ 用户超出配额: {e}")
+                await self._notify_user(event, f"⛔ {e}")
+                return
             dl_future: asyncio.Future | None = None
             try:
                 # 转存放在持锁期间：同一用户的两次下载不会同时往同一个 bucket 写文件
@@ -2160,7 +2196,7 @@ class BaiduNetdiskPlugin(Star):
                     download_from_cloud, cloud_target, self._get_max_mb(), prog_q,
                     self._cloud_dir_for(uid), _user_bucket(uid), False, True,
                     {"kind": "chat", "surl": surl, "pwd": pwd, "path": folder_path, "uid": uid},
-                    self._download_controls.get(dl_key))
+                    self._download_controls.get(dl_key), uid)
                 await self._watch_download_progress(event, dl_future, prog_q, dl_key)
                 dl = await dl_future
                 if "error" in dl:
@@ -2487,6 +2523,7 @@ class BaiduNetdiskPlugin(Star):
                 "/pan send [序号]  重新发送本地最近下载的文件（不带序号查看列表）",
                 "/pan clean local|cloud|all  清理本地 / 网盘临时文件（仅管理员）",
                 "/pan resume [序号]  继续未完成的下载（不带序号查看列表）",
+                "/pan quota [用户ID]  查看今日下载次数与流量（管理员可查他人；reset 重置）",
                 "/pan pick <描述>  让模型从目录里按描述挑选并下载，如 /pan pick 下载所有 PDF",
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
@@ -2603,6 +2640,32 @@ class BaiduNetdiskPlugin(Star):
         if parts[0].lower() == "send":
             async for result in self._send_local_dispatch(event, parts, uid):
                 yield result
+            return
+
+        if parts[0].lower() == "quota":
+            admin = self._is_plugin_admin(event)
+            if len(parts) > 1 and parts[1].lower() == "reset":
+                if not admin:
+                    yield event.plain_result("⛔ 重置用量仅管理员可用")
+                    return
+                target = parts[2] if len(parts) > 2 else uid
+                _usage_reset(target)
+                yield event.plain_result(f"✅ 已重置用户 {target} 的今日用量")
+                return
+            target = parts[1] if len(parts) > 1 else uid
+            if target != uid and not admin:
+                yield event.plain_result("⛔ 只能查看自己的用量；管理员可查看他人")
+                return
+            usage = _usage_get(target)
+            lines = [f"📊 用户 {target} 今日下载：{usage['count']} 次 / "
+                     f"{_format_size(str(usage['bytes']))}"]
+            if self._user_daily_limit > 0:
+                lines.append(f"次数上限：{self._user_daily_limit} 次")
+            if self._user_daily_mb > 0:
+                lines.append(f"流量上限：{self._user_daily_mb} MB")
+            if self._user_daily_limit <= 0 and self._user_daily_mb <= 0:
+                lines.append("当前未设置每用户配额")
+            yield event.plain_result("\n".join(lines))
             return
 
         if parts[0].lower() == "resume":
@@ -2749,6 +2812,10 @@ class BaiduNetdiskPlugin(Star):
                 logger.warning(f"[baidu_netdisk] ⚠️ on_pan: duplicate download blocked: {dl_key}")
                 yield event.plain_result(_MSG_BUSY)
                 return
+            except _QuotaExceededError as e:
+                logger.warning(f"[baidu_netdisk] ⚠️ on_pan: 用户超出配额: {e}")
+                yield event.plain_result(f"⛔ {e}")
+                return
             dl_future = None
             try:
                 # 传入已校验的链接：缓存若在转存前被并发的「查看其他链接」覆盖，
@@ -2771,7 +2838,7 @@ class BaiduNetdiskPlugin(Star):
                     self._cloud_dir_for(uid), _user_bucket(uid), False, True,
                     {"kind": "chat", "surl": cached["surl"], "pwd": cached["pwd"],
                      "path": dl_path, "uid": uid},
-                    self._download_controls.get(dl_key))
+                    self._download_controls.get(dl_key), uid)
                 share_url = f"https://pan.baidu.com/s/{cached['surl']}"
                 consumed: dict = {"by_command": False}
 

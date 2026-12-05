@@ -13,7 +13,7 @@ from ..domain.constants import _BPCS_EXE_NAME, BPCS_PATH, DEFAULT_CLOUD_SAVE_DIR
 from ..domain.state import state
 from ..utils.bpcs import _bpcs_env, _get_account_folder, _run_bpcs
 from ..utils.config import cfg_get
-from ..utils.fs import _collect_files_in_named_dirs, _collect_files_under, _collect_new_files, _expected_record, _is_inside_download_dir, _manifest_add, _path_in_bucket, _snapshot_local_files, _validate_remote_path
+from ..utils.fs import _collect_files_in_named_dirs, _collect_files_under, _collect_new_files, _expected_record, _is_inside_download_dir, _manifest_add, _path_in_bucket, _snapshot_local_files, _usage_add, _validate_remote_path
 from ..utils.size import _parse_size_bytes, _size_matches
 from .panapi import _parse_ls_line
 
@@ -164,7 +164,8 @@ def _dir_size(path: str) -> int:
 def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue.Queue" = None,
                         cloud_dir: str = "", bucket: str = "", absolute: bool = False,
                         delete_remote: bool = True, resume: dict | None = None,
-                        control: "DownloadControl | None" = None) -> dict:
+                        control: "DownloadControl | None" = None,
+                        usage_uid: str = "") -> dict:
     """从网盘下载指定路径的文件或文件夹（不转存，直接下载已有文件）。
 
     cloud_dir: 网盘目录，留空则用全局 state.cloud_save_dir（调用方通常传本用户的转存子目录）。
@@ -377,6 +378,7 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
         _manifest_add([d["path"] for d in downloaded])
         if state.auto_delete_cloud and delete_remote:
             _run_bpcs(["rm", full_path], timeout=30)
+        _usage_add(usage_uid, bytes=sum(int(d.get("size") or 0) for d in downloaded))
         return {"path": state.download_dir, "name": file_name, "size": 0, "is_dir": True, "files": downloaded}
     else:
         # 先找账号专属文件夹（BPCS 会按 uid_用户名 创建子目录），并优先按远程路径镜像定位
@@ -465,6 +467,7 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
             local_size = os.path.getsize(local_path)
         except OSError:
             local_size = file_size  # 刚查到就被移走：回退云端体积，不让整个下载判失败
+        _usage_add(usage_uid, bytes=local_size)
         return {"path": local_path, "size": local_size, "name": file_name}
 
 def _zip_files(files: list, zip_path: str, top_name: str = "") -> dict:
