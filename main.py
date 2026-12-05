@@ -219,9 +219,7 @@ class BaiduNetdiskPlugin(Star):
         for _key, info in sorted(self._download_status.items(),
                                  key=lambda kv: kv[1].get("started", 0.0)):
             started = float(info.get("started") or 0.0)
-            fname = str(info.get("fname") or "")
-            total = int(info.get("total") or 0)
-            current = _get_local_file_size(fname) if fname else 0
+            current, total = self._download_entry_progress(info)
             percent = round(min(current / total * 100.0, 100.0), 1) if total > 0 and current > 0 else 0.0
             active.append({
                 "uid": str(info.get("uid") or ""),
@@ -344,65 +342,103 @@ class BaiduNetdiskPlugin(Star):
             elif not dl_future.done():
                 logger.warning(f"[baidu_netdisk] ⚠️ 视图下载任务被取消，下载仍在继续: {path}")
 
-    async def _job_view_share_download(self, surl: str, pwd: str) -> None:
-        """视图触发的「分享链接直接下载」：解析 → 转存到独立临时目录 → 下载，不发聊天消息。"""
+    @staticmethod
+    def _selection_size_bytes(items: list, path: str, is_dir: bool) -> int:
+        """估算选中项的总字节数：文件取自身大小，文件夹累加其下所有文件（来自目录树）。"""
+        if not is_dir:
+            item = next((it for it in items if it.get("path") == path), None)
+            try:
+                return int(str(item.get("size") or 0)) if item else 0
+            except (TypeError, ValueError):
+                return 0
+        prefix = f"{path.rstrip('/')}/"
+        total = 0
+        for it in items:
+            if it.get("is_dir"):
+                continue
+            if not str(it.get("path") or "").startswith(prefix):
+                continue
+            try:
+                total += int(str(it.get("size") or 0))
+            except (TypeError, ValueError):
+                continue
+        return total
+
+    def _start_view_share_item_download(self, surl: str, pwd: str, path: str, total: int = 0) -> str:
+        key = f"view:share-item:{surl}:{path}"
+        if key in self._active_downloads or key in self._pending_jobs:
+            return "该内容正在下载中"
+        self._spawn_background_job(
+            self._job_view_share_item_download(surl, pwd, path, total), key, "webui", path)
+        return ""
+
+    async def _job_view_share_item_download(self, surl: str, pwd: str, path: str,
+                                            total: int = 0) -> None:
+        """视图里下载分享中的某一项：按 fs_id 精准转存到独立临时目录后下载（不发聊天消息）。"""
         uid = "webui"
-        dl_key = f"view:share:{surl}"
+        dl_key = f"view:share-item:{surl}:{path}"
         try:
             if not _ensure_bpcs_exe():
                 install_err = await self._ensure_bpcs_ready()
                 if install_err:
-                    logger.error(f"[baidu_netdisk] ❌ 视图分享下载前自动安装失败: {install_err}")
+                    logger.error(f"[baidu_netdisk] ❌ 视图分享项下载前自动安装失败: {install_err}")
                     self._view_last_error = install_err
                     return
-            listed = await asyncio.to_thread(self._transfer_and_list, surl, pwd, uid)
-            if "error" in listed:
-                logger.error(f"[baidu_netdisk] ❌ 视图分享解析失败: {listed['error']}")
-                self._view_last_error = str(listed["error"])
+            cached = self._cache_get(uid)
+            if cached.get("surl") != surl:
+                self._view_last_error = "分享已切换，请重新解析后再下载"
                 return
-            # 每次分享下载用独立临时目录：多根项也不会把用户其他转存内容一起下载
+            item = next((it for it in cached.get("items") or [] if it.get("path") == path), None)
+            if not item:
+                self._view_last_error = f"分享中找不到「{path}」，请重新解析"
+                return
+            # 独立临时目录：多个分享同时下载也不会互相覆盖，且不影响用户自己的转存目录
             cloud_dir = f"{self._cloud_dir_for(uid)}/view-{uuid.uuid4().hex[:8]}"
-            tr = await asyncio.to_thread(_transfer_via_api, surl, pwd, cloud_dir)
+            tr = await asyncio.to_thread(_transfer_via_api, surl, pwd, cloud_dir,
+                                         [str(item.get("fs_id") or "")])
             if "error" in tr:
-                logger.error(f"[baidu_netdisk] ❌ 视图分享转存失败: {tr['error']}")
+                logger.error(f"[baidu_netdisk] ❌ 视图分享项转存失败: {tr['error']}")
                 self._view_last_error = str(tr["error"])
                 return
             try:
-                guard, _queued = await self._begin_download(uid, dl_key, f"分享 {surl}")
+                guard, _queued = await self._begin_download(uid, dl_key, path)
             except _DuplicateDownloadError:
-                logger.warning(f"[baidu_netdisk] ⚠️ 视图分享下载重复: {surl}")
+                logger.warning(f"[baidu_netdisk] ⚠️ 视图分享项下载重复: {path}")
                 return
             dl_future: asyncio.Future | None = None
             try:
                 self._set_download_phase(dl_key, "下载中")
                 prog_q = queue.Queue()
                 dl_future = guard.start(
-                    download_from_cloud, "", self._get_max_mb(), prog_q,
+                    download_from_cloud, str(item.get("name") or ""), self._get_max_mb(), prog_q,
                     cloud_dir, "", False, True)
                 info = None
                 while not dl_future.done():
                     info, _text = _next_progress(prog_q, info)
                     if info:
                         self._note_download_progress(dl_key, info)
+                        if total > 0:
+                            # 目录树给出的总大小：文件夹下载也能算出百分比
+                            self._download_status.get(dl_key, {})["total"] = total
                     await self._interruptible_sleep(dl_future, 1)
                 result = await dl_future
                 if "error" in result:
-                    logger.error(f"[baidu_netdisk] ❌ 视图分享下载失败: {result['error']}")
+                    logger.error(f"[baidu_netdisk] ❌ 视图分享项下载失败: {result['error']}")
                     self._view_last_error = str(result["error"])
                 else:
-                    logger.info(f"[baidu_netdisk] 视图分享下载完成: {surl} -> {result.get('path')}")
+                    logger.info(f"[baidu_netdisk] 视图分享项下载完成: {path} -> {result.get('path')}")
                     self._view_last_error = ""
                     self._view_recent_cache = None
             finally:
                 if dl_future is None:
                     guard.abandon()
                 elif not dl_future.done():
-                    logger.warning(f"[baidu_netdisk] ⚠️ 视图分享下载任务被取消: {surl}")
+                    logger.warning(f"[baidu_netdisk] ⚠️ 视图分享项下载任务被取消: {path}")
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(f"[baidu_netdisk] ❌ 视图分享下载任务异常: {e}")
-            self._view_last_error = f"分享下载任务异常：{e}"
+            logger.error(f"[baidu_netdisk] ❌ 视图分享项下载任务异常: {e}")
+            self._view_last_error = f"分享项下载任务异常：{e}"
 
     async def api_view_action(self) -> object:
         """视图写操作：网盘下载 / 删除 / 重命名 / 新建文件夹，以及本地文件删除 / 重命名。"""
@@ -418,7 +454,7 @@ class BaiduNetdiskPlugin(Star):
         raw_path = body.get("path") or "/"
         name = self._clean_view_name(body.get("name"))
 
-        if op == "share_download":
+        if op == "share_parse":
             self._view_last_error = ""
             link = str(body.get("link") or "").strip()
             pwd = str(body.get("pwd") or "").strip()
@@ -427,12 +463,48 @@ class BaiduNetdiskPlugin(Star):
                 return error_response("无法识别百度网盘分享链接")
             if not _init_bpcs():
                 return error_response("百度网盘未登录：请先在聊天里完成 /pan login")
-            key = f"view:share:{surl}"
-            if key in self._active_downloads or key in self._pending_jobs:
-                return error_response("该分享正在下载中")
-            self._spawn_background_job(
-                self._job_view_share_download(surl, pwd), key, "webui", f"分享 {surl}")
-            return json_response({"ok": True, "message": "已开始解析并下载整个分享，完成后会出现在「最近下载」"})
+            if not _ensure_bpcs_exe():
+                install_err = await self._ensure_bpcs_ready()
+                if install_err:
+                    return error_response(install_err)
+            # 解析是只读的目录列举，直接在请求里完成：页面拿到结果就能勾选，无需轮询
+            listed = await asyncio.to_thread(self._transfer_and_list, surl, pwd, "webui")
+            if "error" in listed:
+                self._view_last_error = str(listed["error"])
+                return error_response(str(listed["error"]))
+            items = [
+                {"path": str(it.get("path") or ""), "name": str(it.get("name") or ""),
+                 "is_dir": bool(it.get("is_dir")), "size": str(it.get("size") or "0"),
+                 "num": int(it.get("num") or 0)}
+                for it in (listed.get("items") or [])
+                if it.get("path")
+            ]
+            self._view_last_error = ""
+            return json_response({"surl": surl, "items": items})
+
+        if op == "share_download":
+            # 解析结果已缓存在 webui 用户名下：按用户选中的序号/路径下载其中一项
+            self._view_last_error = ""
+            selection = str(body.get("path") or "").strip()
+            if not selection:
+                return error_response("请先选择要下载的文件或文件夹")
+            cached = self._cache_get("webui")
+            if not cached.get("surl"):
+                return error_response("请先解析分享链接")
+            if not _init_bpcs():
+                return error_response("百度网盘未登录：请先在聊天里完成 /pan login")
+            target, sel_err = self._resolve_tree_selection(cached, selection)
+            if sel_err or not target:
+                return error_response(sel_err or "选择无效，请重新解析分享")
+            item = next((it for it in cached.get("items") or [] if it.get("path") == target), None)
+            if not item:
+                return error_response("分享中找不到该内容，请重新解析")
+            total = self._selection_size_bytes(cached.get("items") or [], target, bool(item.get("is_dir")))
+            err = self._start_view_share_item_download(
+                cached["surl"], cached["pwd"], target, total)
+            if err:
+                return error_response(err)
+            return json_response({"ok": True, "message": f"已开始下载「{target}」，完成后会出现在「最近下载」"})
 
         if op.startswith("cloud_"):
             path = self._normalize_view_path(raw_path)
@@ -887,7 +959,7 @@ class BaiduNetdiskPlugin(Star):
             if text is not None and self._progress_enabled:
                 await event.send(event.plain_result(text))
             if file_info and not dl_future.done():
-                fname, total = file_info
+                fname, total = file_info[0], file_info[1]
                 current = _get_local_file_size(fname)
                 if current > 0 and total > 0 and self._progress_enabled:
                     pct = min(current / total * 100, 99.9)
@@ -900,11 +972,46 @@ class BaiduNetdiskPlugin(Star):
         if entry is not None:
             entry["phase"] = phase
 
+    @staticmethod
+    def _local_dir_size(path: str) -> int:
+        """统计目录下已下载的字节数（文件夹下载的进度用）。"""
+        if not path or not os.path.isdir(path):
+            return 0
+        total = 0
+        for cur, _dirs, names in os.walk(path):
+            for name in names:
+                if name.endswith(".BaiduPCS-Go-downloading"):
+                    continue  # 下载中的临时文件不计入，避免进度虚高
+                try:
+                    total += os.path.getsize(os.path.join(cur, name))
+                except OSError:
+                    continue
+        return total
+
+    def _download_entry_progress(self, info: dict) -> tuple[int, int]:
+        """返回 (已下载字节, 总字节)：单文件按文件大小，文件夹按目录累计。"""
+        total = int(info.get("total") or 0)
+        fname = str(info.get("fname") or "")
+        dir_path = str(info.get("dir") or "")
+        if dir_path:
+            base = int(info.get("dir_base") or 0)
+            return max(0, self._local_dir_size(dir_path) - base), total
+        if fname:
+            return _get_local_file_size(fname), total
+        return 0, total
+
     def _note_download_progress(self, dl_key: str, file_info: tuple) -> None:
-        """记录下载文件名与云端总大小，供 /pan status 实时按本地文件大小算百分比。"""
+        """记录下载文件名 / 目录与总大小，供状态查询实时按本地文件大小算百分比。
+
+        文件夹没有单文件大小：file_info 带本地目录与基线体积，用目录增长量估算。"""
         entry = self._download_status.get(dl_key)
-        if entry is not None and file_info:
-            entry["fname"], entry["total"] = file_info
+        if entry is None or not file_info:
+            return
+        entry["fname"] = file_info[0]
+        entry["total"] = file_info[1]
+        if len(file_info) >= 4:
+            entry["dir"] = file_info[2]
+            entry["dir_base"] = file_info[3]
 
     def _render_download_status(self, uid: str = "", show_all: bool = False) -> str:
         """拼出下载状态文本（show_all=True 时为全部用户，仅管理员命令/工具调用）。"""
@@ -934,10 +1041,8 @@ class BaiduNetdiskPlugin(Star):
                 label = f"[{info.get('uid') or '?'}] {label}"
             seg = [f"{idx}. {label}",
                    f"{info.get('phase') or '下载中'}", f"已用时 {used}"]
-            fname = str(info.get("fname") or "")
-            total = int(info.get("total") or 0)
-            if fname and info.get("phase") == "下载中":
-                current = _get_local_file_size(fname)
+            if info.get("phase") == "下载中":
+                current, total = self._download_entry_progress(info)
                 if total > 0 and current > 0:
                     pct = min(current / total * 100, 100.0)
                     seg.append(f"{pct:.1f}%（{_format_size(str(current))} / {_format_size(str(total))}）")
@@ -945,6 +1050,8 @@ class BaiduNetdiskPlugin(Star):
                     seg.append(f"已下载 {_format_size(str(current))}")
                 else:
                     seg.append("正在获取文件大小…")
+            elif info.get("dir"):
+                seg.append(f"已下载 {_format_size(str(self._local_dir_size(str(info['dir']))))}")
             lines.append(" · ".join(seg))
         lines.append("💡 百分比按本地文件大小 / 云端文件大小估算；文件夹下载不统计百分比。")
         return "\n".join(lines)
@@ -2320,12 +2427,12 @@ class BaiduNetdiskPlugin(Star):
                         yield event.plain_result(text)
                     # 监控本地文件大小：进度消息只在开启时发送，状态查询始终更新
                     if file_info and not dl_future.done():
-                        fname, total = file_info
+                        fname, total = file_info[0], file_info[1]
                         current = _get_local_file_size(fname)
                         # 如果 total==0 但本地文件有大小，用本地文件大小作为 total
                         if total <= 0 and current > 0:
                             total = current
-                            file_info = (fname, total)
+                            file_info = (fname, total) + tuple(file_info[2:])
                             self._note_download_progress(dl_key, file_info)
                         if current > 0 and total > 0:
                             now = time.time()

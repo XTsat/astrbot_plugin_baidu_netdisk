@@ -65,12 +65,30 @@ def _next_progress(prog_q: "queue.Queue", file_info: tuple | None) -> tuple[tupl
     except queue.Empty:
         return file_info, None  # 本轮没取到进度消息，继续轮询
     if isinstance(msg, tuple) and msg[0] == "_info":
+        if len(msg) >= 5:
+            # 文件夹：多带本地目录与基线体积，调用方据此估算进度
+            return (msg[1], msg[2], msg[3], msg[4]), None
         return (msg[1], msg[2]), None  # (文件名, 总大小)
     if isinstance(msg, tuple) and msg[0] == "_error":
         return file_info, f"❌ {msg[1]}"
     if isinstance(msg, str):
         return file_info, msg
     return file_info, None
+
+def _dir_size(path: str) -> int:
+    """统计目录下已下载的字节数（跳过下载中的临时文件）。"""
+    if not path or not os.path.isdir(path):
+        return 0
+    total = 0
+    for cur, _dirs, names in os.walk(path):
+        for name in names:
+            if name.endswith(".BaiduPCS-Go-downloading"):
+                continue
+            try:
+                total += os.path.getsize(os.path.join(cur, name))
+            except OSError:
+                continue
+    return total
 
 def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue.Queue" = None,
                         cloud_dir: str = "", bucket: str = "", absolute: bool = False,
@@ -178,6 +196,16 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
         progress_queue.put(("_info", file_name, file_size))
     # 文件夹下载前先记录本地已有文件，下载完成后据此精确归属「本次产生」的文件
     before_files = _snapshot_local_files(state.download_dir) if is_dir else {}
+    # 文件夹没有单文件大小：按「下载前后本地目录增长」估算进度，先记一份目录体积基线
+    folder_base = 0
+    folder_dir = ""
+    if is_dir and progress_queue is not None:
+        account = _get_account_folder()
+        mirror = (os.path.join(state.download_dir, account, full_path.strip("/"))
+                  if account else "")
+        folder_dir = mirror if mirror and os.path.isdir(mirror) else ""
+        folder_base = _dir_size(folder_dir) if folder_dir else 0
+        progress_queue.put(("_info", file_name, 0, folder_dir, folder_base))
     dl_started_at = time.time()
     try:
         proc = subprocess.Popen(

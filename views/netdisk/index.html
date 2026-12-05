@@ -63,15 +63,29 @@
 
             <section class="card card--share">
               <div class="card-head">
-                <h2>直接下载分享</h2>
-                <span class="card-hint">粘贴分享链接或整段分享文案，解析后下载整个分享</span>
+                <h2>从分享下载</h2>
+                <span class="card-hint">先解析目录，再勾选要下载的内容</span>
               </div>
               <div class="share-form">
                 <input class="text-input" id="share-link" type="text" autocomplete="off"
                   placeholder="https://pan.baidu.com/s/xxxx 或整段分享文案" />
                 <input class="text-input text-input--pwd" id="share-pwd" type="text" autocomplete="off"
                   placeholder="提取码（可选）" />
-                <button class="btn btn-primary" type="button" id="share-download">解析并下载</button>
+                <button class="btn btn-primary" type="button" id="share-parse">解析目录</button>
+              </div>
+              <div class="share-picker" id="share-picker" hidden>
+                <div class="share-picker-head">
+                  <span id="share-picker-title"></span>
+                  <span class="share-picker-actions">
+                    <button class="icon-btn" type="button" id="share-select-all">全选</button>
+                    <button class="icon-btn" type="button" id="share-select-none">清空</button>
+                  </span>
+                </div>
+                <div class="share-picker-list" id="share-list"></div>
+                <div class="share-picker-foot">
+                  <span id="share-selected">已选 0 项</span>
+                  <button class="btn btn-primary" type="button" id="share-download" disabled>下载所选</button>
+                </div>
               </div>
             </section>
 

@@ -31,6 +31,13 @@ const els = {
   cloudMkdir: document.getElementById("cloud-mkdir"),
   shareLink: document.getElementById("share-link"),
   sharePwd: document.getElementById("share-pwd"),
+  shareParse: document.getElementById("share-parse"),
+  sharePicker: document.getElementById("share-picker"),
+  sharePickerTitle: document.getElementById("share-picker-title"),
+  shareList: document.getElementById("share-list"),
+  shareSelectAll: document.getElementById("share-select-all"),
+  shareSelectNone: document.getElementById("share-select-none"),
+  shareSelected: document.getElementById("share-selected"),
   shareDownload: document.getElementById("share-download"),
   toast: document.getElementById("toast"),
   viewError: document.getElementById("view-error"),
@@ -191,7 +198,36 @@ async function runAction(op, payload) {
   }
 }
 
-async function submitShareDownload() {
+function updateShareSelection() {
+  const boxes = Array.from(els.shareList.querySelectorAll("input[type=checkbox]"));
+  const picked = boxes.filter((box) => box.checked);
+  els.shareSelected.textContent = `已选 ${picked.length} 项`;
+  els.shareDownload.disabled = picked.length === 0;
+}
+
+function renderShareItems(data) {
+  const items = data.items || [];
+  els.sharePicker.hidden = false;
+  els.sharePickerTitle.textContent = data.surl ? `分享 ${data.surl}（${items.length} 项）` : `${items.length} 项`;
+  if (!items.length) {
+    els.shareList.innerHTML = `<div class="empty"><p>这个分享里没有可下载的内容</p></div>`;
+    updateShareSelection();
+    return;
+  }
+  els.shareList.innerHTML = items.map((item) => {
+    const label = item.is_dir ? `${item.name}/` : item.name;
+    const size = item.is_dir ? "文件夹" : formatSize(item.size);
+    const hint = item.num ? `#${item.num}` : "按路径";
+    return `<label class="share-item" title="${escapeHtml(item.path)}">
+      <input type="checkbox" value="${escapeHtml(item.path)}" />
+      <span class="share-item-name">${escapeHtml(label)}</span>
+      <span class="share-item-size">${escapeHtml(size)} · ${escapeHtml(hint)}</span>
+    </label>`;
+  }).join("");
+  updateShareSelection();
+}
+
+async function submitShareParse() {
   const link = els.shareLink.value.trim();
   const pwd = els.sharePwd.value.trim();
   if (!link) {
@@ -199,16 +235,57 @@ async function submitShareDownload() {
     els.shareLink.focus();
     return;
   }
-  els.shareDownload.disabled = true;
-  els.shareDownload.textContent = "解析中…";
+  els.shareParse.disabled = true;
+  els.shareParse.textContent = "解析中…";
   try {
-    if (await runAction("share_download", { link, pwd })) {
+    const data = await apiPost("action", { op: "share_parse", link, pwd });
+    const payload = data && data.data ? data.data : data;
+    if (!payload || !payload.items) {
+      toast("解析完成，但没有返回目录内容");
+      return;
+    }
+    renderShareItems(payload);
+    toast(`解析完成，共 ${payload.items.length} 项，请勾选要下载的内容`);
+  } catch (error) {
+    els.sharePicker.hidden = true;
+    toast(`解析失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    els.shareParse.disabled = false;
+    els.shareParse.textContent = "解析目录";
+  }
+}
+
+async function submitShareDownload() {
+  const picked = Array.from(els.shareList.querySelectorAll("input[type=checkbox]"))
+    .filter((box) => box.checked)
+    .map((box) => box.value);
+  if (!picked.length) {
+    toast("请先勾选要下载的内容");
+    return;
+  }
+  els.shareDownload.disabled = true;
+  els.shareDownload.textContent = "提交中…";
+  let accepted = 0;
+  try {
+    for (const path of picked) {
+      try {
+        const result = await apiPost("action", { op: "share_download", path });
+        if (result && result.message) toast(result.message);
+        accepted += 1;
+      } catch (error) {
+        toast(`「${path}」提交失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (accepted) {
+      toast(`已提交 ${accepted} 项下载，完成后会出现在「最近下载」`);
+      els.sharePicker.hidden = true;
       els.shareLink.value = "";
       els.sharePwd.value = "";
+      await loadOverview({ silent: true });
     }
   } finally {
-    els.shareDownload.disabled = false;
-    els.shareDownload.textContent = "解析并下载";
+    els.shareDownload.textContent = "下载所选";
+    updateShareSelection();
   }
 }
 
@@ -291,8 +368,9 @@ function renderActive(tasks) {
     const current = Number(task.current) || 0;
     const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
     const active = task.phase === "下载中";
-    const progressClass = active && total > 0 ? "" : " is-pending";
-    const width = active && total > 0 ? percent : 0;
+    const hasPercent = active && total > 0 && percent > 0;
+    const progressClass = hasPercent ? "" : " is-pending";
+    const width = hasPercent ? percent : 0;
     const side = active && total > 0
       ? `<div class="task-percent">${percent.toFixed(1)}%</div>
          <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}</div>`
@@ -524,12 +602,26 @@ function bindEvents() {
   });
 
   document.getElementById("refresh-downloads").addEventListener("click", () => loadOverview());
+  els.shareParse.addEventListener("click", submitShareParse);
   els.shareDownload.addEventListener("click", submitShareDownload);
+  els.shareList.addEventListener("change", updateShareSelection);
+  els.shareSelectAll.addEventListener("click", () => {
+    els.shareList.querySelectorAll("input[type=checkbox]").forEach((box) => {
+      box.checked = true;
+    });
+    updateShareSelection();
+  });
+  els.shareSelectNone.addEventListener("click", () => {
+    els.shareList.querySelectorAll("input[type=checkbox]").forEach((box) => {
+      box.checked = false;
+    });
+    updateShareSelection();
+  });
   [els.shareLink, els.sharePwd].forEach((input) => {
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        submitShareDownload();
+        submitShareParse();
       }
     });
   });

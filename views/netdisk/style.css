@@ -341,6 +341,80 @@ button {
   flex: 0 1 160px;
 }
 
+.share-picker {
+  border-top: 1px solid var(--border);
+  padding: 12px 18px 14px;
+}
+
+.share-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.share-picker-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.share-picker-list {
+  max-height: 300px;
+  margin-top: 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.share-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.share-item:last-child {
+  border-bottom: 0;
+}
+
+.share-item:hover {
+  background: var(--brand-soft);
+}
+
+.share-item input {
+  flex: 0 0 auto;
+  accent-color: var(--brand-strong);
+}
+
+.share-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-item-size {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.share-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .share-form .btn {
   flex: 0 0 auto;
 }
