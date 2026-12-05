@@ -42,7 +42,7 @@ from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, migrate_flat_config
 from .utils.bpcs import _first_bpcs_user, _init_bpcs, _load_bpcs_config, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
-from .utils.fs import _expected_lookup, _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _user_bucket
+from .utils.fs import _cleanup_local_dir, _cloud_dirs_drop, _cloud_dirs_load, _cloud_dirs_record, _expected_lookup, _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
 from .utils.link import parse_share_link
 from .utils.size import _format_size
@@ -182,6 +182,12 @@ class BaiduNetdiskPlugin(Star):
         cleanup_hour = _config_int(self.config, "local_cleanup_hour", 3, minimum=-1, maximum=23)
         state.local_cleanup_hour = cleanup_hour
         _schedule_local_cleanup(cleanup_hour)
+
+        # 清理策略：发送后删除本地、每天清理网盘临时目录
+        self._cleanup_after_send = _config_bool(self.config, "cleanup_after_send", False)
+        self._cloud_cleanup_days = _config_int(self.config, "cloud_cleanup_days", 7, minimum=1)
+        cloud_cleanup_hour = _config_int(self.config, "cloud_cleanup_hour", -1, minimum=-1, maximum=23)
+        self._schedule_cloud_cleanup(cloud_cleanup_hour, self._cloud_cleanup_days)
 
         self._register_view_apis()
 
@@ -437,6 +443,7 @@ class BaiduNetdiskPlugin(Star):
                 logger.error(f"[baidu_netdisk] ❌ 视图分享项转存失败: {tr['error']}")
                 self._view_last_error = str(tr["error"])
                 return
+            _cloud_dirs_record(cloud_dir)
             try:
                 guard, _queued = await self._begin_download(uid, dl_key, path)
             except _DuplicateDownloadError:
@@ -985,6 +992,7 @@ class BaiduNetdiskPlugin(Star):
             text = await self._send_folder(event, dl, share_url, label=label, notify=False)
             await self._notify_user(event, text)
         elif await self._send_file(event, dl, share_url):
+            self._remove_local_after_send(dl)
             await self._notify_user(event, f"✅ 「{label}」下载并发送完成")
         else:
             await self._notify_user(event, f"📁 「{label}」已下载到 {dl['path']}，但发送失败")
@@ -1457,6 +1465,64 @@ class BaiduNetdiskPlugin(Star):
             await self._notify_user(event, f"✅ BaiduPCS-Go 下载成功{via}！" + _digest_note(result))
         else:
             await self._notify_user(event, f"❌ BaiduPCS-Go 下载失败: {result.get('error', '未知错误')}")
+
+    def _remove_local_after_send(self, dl: dict) -> None:
+        """发送成功后按配置删除本地单文件副本（文件夹不处理，避免破坏打包/清单）。"""
+        if not getattr(self, "_cleanup_after_send", False) or dl.get("is_dir"):
+            return
+        path = str(dl.get("path") or "")
+        if not path:
+            return
+        try:
+            os.remove(path)
+            logger.info(f"[baidu_netdisk] 已按配置删除本地文件: {path}")
+        except OSError as e:
+            logger.warning(f"[baidu_netdisk] ⚠️ 删除本地文件失败 {path}: {e}")
+
+    def _cleanup_cloud(self, days: int = 0) -> int:
+        """删除插件登记过的网盘转存/临时目录；days>0 时只删超过这么多天的。"""
+        dirs = _cloud_dirs_load()
+        now = time.time()
+        removed = 0
+        for path, ts in list(dirs.items()):
+            if days > 0 and now - float(ts or 0) < days * 86400:
+                continue
+            result = delete_cloud_items([path])
+            if "error" in result:
+                message = str(result["error"])
+                if "不存在" in message or "not found" in message.lower() or "errno=2" in message:
+                    _cloud_dirs_drop([path])
+                    continue
+                logger.warning(f"[baidu_netdisk] ⚠️ 清理网盘目录失败 {path}: {message}")
+                continue
+            _cloud_dirs_drop([path])
+            removed += 1
+        if removed:
+            logger.info(f"[baidu_netdisk] 网盘清理: 删除 {removed} 个插件临时目录")
+        return removed
+
+    def _schedule_cloud_cleanup(self, hour: int, days: int) -> None:
+        """每天定时清理插件在网盘里创建的临时目录（hour<0 关闭）。"""
+        if hour < 0 or hour > 23:
+            logger.info("[baidu_netdisk] cloud auto-cleanup disabled")
+            return
+        if state.cloud_cleanup_thread_started:
+            return
+        state.cloud_cleanup_thread_started = True
+
+        def _worker() -> None:
+            while True:
+                now = time.localtime()
+                target = time.mktime((now.tm_year, now.tm_mon, now.tm_mday,
+                                      hour, 0, 0, 0, 0, -1))
+                if target <= time.time():
+                    target += 86400
+                time.sleep(max(target - time.time(), 1))
+                self._cleanup_cloud(days)
+                time.sleep(60)
+
+        threading.Thread(target=_worker, daemon=True, name="baidupan-cloud-cleanup").start()
+        logger.info(f"[baidu_netdisk] scheduled cloud cleanup at {hour}:00 daily, keep {days} days")
 
     def _get_zip_max_mb(self) -> int:
         """文件夹打包 zip 的体积上限（MB），0 = 不限制。"""
@@ -1991,6 +2057,7 @@ class BaiduNetdiskPlugin(Star):
                 if "error" in tr:
                     await self._notify_user(event, f"❌ {tr['error']}")
                     return
+                _cloud_dirs_record(self._cloud_dir_for(uid))
                 if queued:
                     await self._notify_user(
                         event,
@@ -2056,6 +2123,7 @@ class BaiduNetdiskPlugin(Star):
                 if "error" in tr:
                     await self._notify_user(event, f"❌ {tr['error']}")
                     return
+                _cloud_dirs_record(cloud_dir)
                 await self._notify_user(event, f"✅ 已转存「{path}」到网盘 {cloud_dir}/{tr['name']}")
                 return
             # 未指定 path：转存分享根目录全部内容
@@ -2063,6 +2131,7 @@ class BaiduNetdiskPlugin(Star):
             if "error" in tr:
                 await self._notify_user(event, f"❌ {tr['error']}")
                 return
+            _cloud_dirs_record(cloud_dir)
             names = "、".join(tr.get("filenames", [])[:10]) or "全部内容"
             await self._notify_user(event, f"✅ 已转存（{names}）到网盘 {cloud_dir}")
         except asyncio.CancelledError:
@@ -2335,6 +2404,7 @@ class BaiduNetdiskPlugin(Star):
                 "/pan status  查看自己进行中的下载进度（百分比按本地文件大小估算）",
                 "/pan status all  管理员查看所有用户的下载 / 转存任务",
                 "/pan send [序号]  重新发送本地最近下载的文件（不带序号查看列表）",
+                "/pan clean local|cloud|all  清理本地 / 网盘临时文件（仅管理员）",
                 "/pan pick <描述>  让模型从目录里按描述挑选并下载，如 /pan pick 下载所有 PDF",
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
@@ -2451,6 +2521,32 @@ class BaiduNetdiskPlugin(Star):
         if parts[0].lower() == "send":
             async for result in self._send_local_dispatch(event, parts, uid):
                 yield result
+            return
+
+        if parts[0].lower() == "clean":
+            if not self._is_plugin_admin(event):
+                yield event.plain_result("⛔ /pan clean 仅管理员可用（会删除本地或全群共用网盘里的临时文件）")
+                return
+            target = parts[1].lower() if len(parts) > 1 else ""
+            if target in ("local", "本地"):
+                count = await asyncio.to_thread(_cleanup_local_dir)
+                yield event.plain_result(f"✅ 本地清理完成：删除 {count} 个文件/临时文件")
+                return
+            if target in ("cloud", "网盘"):
+                count = await asyncio.to_thread(self._cleanup_cloud, 0)
+                yield event.plain_result(f"✅ 网盘清理完成：删除 {count} 个插件临时目录")
+                return
+            if target in ("all", "全部"):
+                local_count = await asyncio.to_thread(_cleanup_local_dir)
+                cloud_count = await asyncio.to_thread(self._cleanup_cloud, 0)
+                yield event.plain_result(
+                    f"✅ 清理完成：本地 {local_count} 个文件/临时文件，网盘 {cloud_count} 个临时目录")
+                return
+            yield event.plain_result(
+                "用法: /pan clean local|cloud|all\n"
+                "  local  清理插件下载到本地的文件与过期临时文件\n"
+                "  cloud  清理插件在网盘里创建的转存/临时目录\n"
+                "  all    两者都清理（仅管理员可用）")
             return
 
         # 与上面的权限门保持同样的大小写处理，否则 /pan LOGIN 会绕过分发被当成分享链接解析
@@ -2630,7 +2726,9 @@ class BaiduNetdiskPlugin(Star):
                     else:
                         # 走统一发送策略：平台适配（onebot/official/other）、大小限制、
                         # 发送失败回退分享链接都由 _send_file 处理
-                        if not await self._send_file(event, dl, share_url):
+                        if await self._send_file(event, dl, share_url):
+                            self._remove_local_after_send(dl)
+                        else:
                             yield event.plain_result(f"📁 发送未成功，文件已保存到本地: {dl['path']}")
             finally:
                 if dl_future is None:

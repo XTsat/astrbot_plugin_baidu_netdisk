@@ -117,6 +117,41 @@ def _clean_notices(data: object) -> dict:
     return {str(k): [str(t) for t in v] for k, v in data.items()
             if isinstance(v, list) and v}
 
+_CLOUD_DIRS_PATH = os.path.join(os.path.dirname(_MANIFEST_PATH), "cloud_dirs.json")
+_CLOUD_DIRS_LOCK = threading.Lock()
+
+def _cloud_dirs_load() -> dict:
+    data = _read_json(_CLOUD_DIRS_PATH, {})
+    dirs = data.get("dirs") if isinstance(data, dict) else {}
+    return dirs if isinstance(dirs, dict) else {}
+
+def _cloud_dirs_record(path: str) -> None:
+    """登记插件在网盘里用过的转存/临时目录，供「清理网盘」按记录删除（不盲扫用户网盘）。"""
+    path = str(path or "").rstrip("/")
+    base = str(state.cloud_save_dir or "").rstrip("/")
+    if not path or not base or not path.startswith(base + "/"):
+        return
+    def _update(current: object) -> dict:
+        dirs = current.get("dirs") if isinstance(current, dict) else {}
+        dirs = dict(dirs) if isinstance(dirs, dict) else {}
+        dirs[path] = time.time()
+        now = time.time()
+        dirs = {p: t for p, t in dirs.items() if now - float(t or 0) < 90 * 86400}
+        return {"dirs": dirs}
+    _write_json_locked(_CLOUD_DIRS_PATH, _CLOUD_DIRS_LOCK, _update, "save cloud dirs")
+
+def _cloud_dirs_drop(paths: list) -> None:
+    if not paths:
+        return
+    drop = set(paths)
+    def _update(current: object) -> dict:
+        dirs = current.get("dirs") if isinstance(current, dict) else {}
+        dirs = dict(dirs) if isinstance(dirs, dict) else {}
+        for p in drop:
+            dirs.pop(p, None)
+        return {"dirs": dirs}
+    _write_json_locked(_CLOUD_DIRS_PATH, _CLOUD_DIRS_LOCK, _update, "drop cloud dirs")
+
 _EXPECTED_PATH = os.path.join(os.path.dirname(_MANIFEST_PATH), "download_expected.json")
 _EXPECTED_LOCK = threading.Lock()
 
@@ -177,8 +212,10 @@ def _manifest_add(paths: list) -> None:
     _write_json_locked(_MANIFEST_PATH, _MANIFEST_LOCK,
                        lambda _cur: {"files": sorted(_manifest_load() | new)}, "save cleanup manifest failed")
 
-def _cleanup_local_dir() -> None:
-    """清理本插件下载并登记过的本地文件（不会动下载目录里的其他文件）。"""
+def _cleanup_local_dir() -> int:
+    """清理本插件下载并登记过的本地文件（不会动下载目录里的其他文件）。
+
+    同时删除超过 1 天的百度网盘临时文件（`.BaiduPCS-Go-downloading`），避免中断残留永久占盘。"""
     # 全程持锁：删除过程中若有下载完成并登记新文件，会被这里的旧快照覆盖而丢失
     with _MANIFEST_LOCK:
         paths = _manifest_load()
@@ -201,8 +238,27 @@ def _cleanup_local_dir() -> None:
                 logger.warning(f"[baidu_netdisk] ⚠️ cleanup skip {p}: {e}")
                 remain.add(p)
         _manifest_save(remain)
-    if removed:
-        logger.info(f"[baidu_netdisk] local cleanup: removed {removed} plugin-downloaded files")
+    # 清理超过一天的下载临时文件（BPCS 中断残留）；不碰其他文件
+    temp_removed = 0
+    root = state.download_dir
+    if root and os.path.isdir(root):
+        cutoff = time.time() - 86400
+        for cur, _dirs, names in os.walk(root):
+            for name in names:
+                if not name.endswith(".BaiduPCS-Go-downloading"):
+                    continue
+                path = os.path.join(cur, name)
+                try:
+                    if os.path.getmtime(path) >= cutoff:
+                        continue
+                    os.remove(path)
+                    temp_removed += 1
+                except OSError as e:
+                    logger.warning(f"[baidu_netdisk] ⚠️ 清理临时文件失败 {path}: {e}")
+    total = removed + temp_removed
+    if total:
+        logger.info(f"[baidu_netdisk] local cleanup: removed {removed} 个下载文件、{temp_removed} 个临时文件")
+    return total
 
 def _schedule_local_cleanup(hour: int) -> None:
     """安排每天定时清理本地下载文件（仅清理插件自己下载的文件）。"""

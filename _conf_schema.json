@@ -138,6 +138,24 @@
         "description": "每天定时清理本地文件",
         "hint": "填入小时数（0-23），如填3表示每天凌晨3点清理插件下载到本地的文件。只清理本插件下载的文件，不会动下载目录里的其他文件。填-1则不自动清理。时区按服务器本地时间；-1=关闭。只清理本插件下载的文件。",
         "default": 3
+      },
+      "cleanup_after_send": {
+        "type": "bool",
+        "description": "发送成功后删除本地文件",
+        "hint": "开启后单文件发送成功即删除本地副本，节省磁盘；会失去 /pan send 重发该文件的能力",
+        "default": false
+      },
+      "cloud_cleanup_hour": {
+        "type": "int",
+        "description": "每天定时清理网盘临时目录",
+        "hint": "填入 0-23 表示每天几点清理插件在网盘里创建的转存/临时目录；-1=关闭。只清理插件登记过的目录",
+        "default": -1
+      },
+      "cloud_cleanup_days": {
+        "type": "int",
+        "description": "网盘临时目录保留天数",
+        "hint": "定时清理时只删除超过这么多天的插件临时目录；手动 /pan clean cloud 不受此限制",
+        "default": 7
       }
     }
   },

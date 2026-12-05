@@ -38,6 +38,7 @@ class _RuntimeState:
     # 维护任务
     cleanup_thread_started: bool = False
     local_cleanup_hour: int = 3
+    cloud_cleanup_thread_started: bool = False
 
     # 网盘侧
     auto_delete_cloud: bool = True
