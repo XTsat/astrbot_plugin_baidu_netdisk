@@ -2,7 +2,9 @@
 
 import os
 import queue
+import signal
 import subprocess
+import threading
 import time
 
 from astrbot.api import AstrBotConfig, logger
@@ -77,6 +79,73 @@ def _next_progress(prog_q: "queue.Queue", file_info: tuple | None) -> tuple[tupl
         return file_info, msg
     return file_info, None
 
+class DownloadControl:
+    """单个下载任务的暂停 / 继续 / 取消控制（进程级）。
+
+    Linux/macOS 上暂停用 SIGSTOP、继续用 SIGCONT；Windows 没有等价信号，暂停返回
+    不支持，取消仍然可用（terminate/kill）。状态只由视图/命令动作修改，下载线程只负责
+    把 Popen 进程挂上来并在结束时摘掉。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: object | None = None
+        self.state = "running"
+        self.cancelled = threading.Event()
+
+    def attach(self, proc: object) -> None:
+        with self._lock:
+            self._proc = proc
+        if self.cancelled.is_set():
+            self.cancel()
+
+    def detach(self) -> None:
+        with self._lock:
+            self._proc = None
+
+    def pause(self) -> str:
+        if os.name != "posix":
+            return "当前系统不支持暂停（仅取消可用）"
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                return "下载进程还没有开始或已结束"
+            try:
+                os.kill(proc.pid, signal.SIGSTOP)
+            except OSError as e:
+                return f"暂停失败：{e}"
+            self.state = "paused"
+            return ""
+
+    def resume(self) -> str:
+        if os.name != "posix":
+            return "当前系统不支持继续（请取消后重新下载）"
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                return "下载进程还没有开始或已结束"
+            try:
+                os.kill(proc.pid, signal.SIGCONT)
+            except OSError as e:
+                return f"继续失败：{e}"
+            self.state = "running"
+            return ""
+
+    def cancel(self) -> str:
+        self.cancelled.set()
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                self.state = "cancelled"
+                return ""
+            try:
+                if self.state == "paused":
+                    os.kill(proc.pid, signal.SIGCONT)  # 先唤醒，否则 SIGTERM 可能不生效
+                proc.terminate()
+            except OSError:
+                pass
+            self.state = "cancelled"
+            return ""
+
 def _dir_size(path: str) -> int:
     """统计目录下已下载的字节数（跳过下载中的临时文件）。"""
     if not path or not os.path.isdir(path):
@@ -94,7 +163,8 @@ def _dir_size(path: str) -> int:
 
 def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue.Queue" = None,
                         cloud_dir: str = "", bucket: str = "", absolute: bool = False,
-                        delete_remote: bool = True, resume: dict | None = None) -> dict:
+                        delete_remote: bool = True, resume: dict | None = None,
+                        control: "DownloadControl | None" = None) -> dict:
     """从网盘下载指定路径的文件或文件夹（不转存，直接下载已有文件）。
 
     cloud_dir: 网盘目录，留空则用全局 state.cloud_save_dir（调用方通常传本用户的转存子目录）。
@@ -222,6 +292,8 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
         folder_dir = mirror if mirror and os.path.isdir(mirror) else ""
         folder_base = _dir_size(folder_dir) if folder_dir else 0
         progress_queue.put(("_info", file_name, 0, folder_dir, folder_base, ""))
+    if control is not None and control.cancelled.is_set():
+        return {"error": "已取消"}
     dl_started_at = time.time()
     try:
         proc = subprocess.Popen(
@@ -229,6 +301,8 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.PIPE, env=_bpcs_env()
         )
+        if control is not None:
+            control.attach(proc)
         # 预写一个 y 应答（防个别 BPCS 版本仍弹覆盖确认），但**不要手动 close stdin**：
         # Python 3.12 的 communicate() 会对已关闭的 stdin 做内部 flush，
         # 抛 ValueError「flush of closed file」导致每次下载都失败。
@@ -245,6 +319,10 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
         if isinstance(out, bytes):
             out = out.decode("utf-8", errors="replace")
         code = proc.returncode
+        if control is not None:
+            control.detach()
+        if control is not None and control.cancelled.is_set():
+            return {"error": "已取消"}
     except subprocess.TimeoutExpired:
         logger.error(f"[baidu_netdisk] ❌ download timeout ({dl_timeout}s), killing process")
         # 超时后必须 kill，否则 BPCS 会继续在后台下载
@@ -253,6 +331,8 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
             proc.communicate(timeout=10)
         except Exception:
             pass  # 已 kill 过，收尾失败不影响返回「下载超时」
+        if control is not None:
+            control.detach()
         # 强杀会留下半截文件：登记进清理清单，避免永久占盘（大小校验会把它排除在复用之外）
         _register_partial_download(full_path, file_name, is_dir, file_size, dl_started_at, bucket)
         if progress_queue is not None:

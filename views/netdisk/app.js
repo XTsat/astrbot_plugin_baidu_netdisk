@@ -264,6 +264,26 @@ async function pollQrLogin() {
   }
 }
 
+async function handleTaskAction(button) {
+  const act = button.dataset.taskAct || "";
+  const key = button.dataset.key || "";
+  let op = "";
+  if (act === "pause") op = "task_pause";
+  else if (act === "resume") op = "task_resume";
+  else if (act === "cancel") {
+    if (!(await confirmAction("取消下载", "确定取消这个下载任务？\n已下载的部分会留在本地。", "取消任务"))) return;
+    op = "task_cancel";
+  }
+  if (!op) return;
+  try {
+    const result = await apiPost("action", { op, key });
+    toast((result && result.phase) ? `任务${result.phase}` : "操作已完成");
+    await loadOverview({ silent: true });
+  } catch (error) {
+    toast(`操作失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function startQrLogin() {
   els.qrModal.hidden = false;
   els.qrImage.hidden = true;
@@ -454,18 +474,28 @@ function renderActive(tasks) {
     const speedReady = Boolean(task.speed_ready) || speed > 0;
     const eta = Number(task.eta) || 0;
     const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
-    const active = task.phase === "下载中";
+    const paused = task.phase === "已暂停";
+    const active = task.phase === "下载中" || paused;
     const hasPercent = active && total > 0 && percent > 0;
     const progressClass = hasPercent ? "" : " is-pending";
     const width = hasPercent ? percent : 0;
     const percentText = active && total > 0 ? `${percent.toFixed(1)}%` : "—";
-    const speedText = speed > 0
-      ? `${formatSize(speed)}/s`
-      : (speedReady ? "0 B/s" : "测速中…");
+    const speedText = paused
+      ? "已暂停"
+      : (speed > 0 ? `${formatSize(speed)}/s` : (speedReady ? "0 B/s" : "测速中…"));
     const sizeText = total > 0
       ? `${formatSize(current)} / ${formatSize(total)}`
       : (current > 0 ? `已下载 ${formatSize(current)}` : "");
-    const etaText = eta > 0 ? `剩余 ${formatElapsed(eta)}` : "";
+    const etaText = eta > 0 && !paused ? `剩余 ${formatElapsed(eta)}` : "";
+    let taskActions = "";
+    if (task.phase === "下载中") {
+      taskActions = `<button class="icon-btn" type="button" data-task-act="pause" data-key="${escapeHtml(task.key || "")}">暂停</button>`;
+    } else if (paused) {
+      taskActions = `<button class="icon-btn is-primary" type="button" data-task-act="resume" data-key="${escapeHtml(task.key || "")}">继续</button>`;
+    }
+    if (task.phase === "下载中" || paused) {
+      taskActions += `<button class="icon-btn is-danger" type="button" data-task-act="cancel" data-key="${escapeHtml(task.key || "")}">取消</button>`;
+    }
     return `
       <div class="task">
         <div class="task-icon" aria-hidden="true">${taskIcon(task.phase)}</div>
@@ -484,6 +514,7 @@ function renderActive(tasks) {
           <div class="progress${progressClass}"><span style="width:${width}%"></span></div>
           <div class="task-line task-line--foot">
             <div class="task-size">${escapeHtml(sizeText)}</div>
+            <div class="task-actions">${taskActions}</div>
           </div>
         </div>
       </div>`;
@@ -780,6 +811,11 @@ function bindEvents() {
   els.recentList.addEventListener("click", (event) => {
     const action = event.target.closest("button[data-act]");
     if (action) handleLocalAction(action);
+  });
+
+  els.activeList.addEventListener("click", (event) => {
+    const action = event.target.closest("button[data-task-act]");
+    if (action) handleTaskAction(action);
   });
 
   els.modalOk.addEventListener("click", () => {

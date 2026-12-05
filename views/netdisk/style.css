@@ -717,6 +717,14 @@ button {
   font-weight: 600;
 }
 
+.task-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
 .task-eta {
   flex: 0 0 auto;
   color: var(--muted);

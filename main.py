@@ -35,7 +35,7 @@ except ImportError:  # 旧版 AstrBot 没有插件 Web API：视图不会注册�
         return {"error": message}
 
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
-from .core.download import _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
+from .core.download import DownloadControl, _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
 from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
 from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
@@ -114,6 +114,8 @@ class BaiduNetdiskPlugin(Star):
         self._active_downloads = {}
         # 下载状态查询：dl_key -> {uid, label, phase, started, fname, total}，/pan status 读取
         self._download_status: dict[str, dict] = {}
+        # 下载任务控制（暂停/继续/取消）：dl_key -> DownloadControl
+        self._download_controls: dict[str, DownloadControl] = {}
         # 视图「最近下载」扫描结果缓存：(monotonic, files)，避免每次轮询都遍历下载目录
         self._view_recent_cache: tuple[float, list] | None = None
         # 视图触发的后台任务最近一次错误（下载/分享解析失败时展示给页面）
@@ -236,6 +238,7 @@ class BaiduNetdiskPlugin(Star):
             percent = round(min(current / total * 100.0, 100.0), 1) if total > 0 and current > 0 else 0.0
             eta = int((total - current) / speed) if total > 0 and current < total and speed > 0 else 0
             active.append({
+                "key": _key,
                 "uid": str(info.get("uid") or ""),
                 "label": str(info.get("label") or "下载任务"),
                 "phase": str(info.get("phase") or "下载中"),
@@ -358,7 +361,7 @@ class BaiduNetdiskPlugin(Star):
             prog_q = queue.Queue()
             dl_future = guard.start(
                 download_from_cloud, path, self._get_max_mb(), prog_q, "", "", True, False,
-                {"kind": "cloud", "path": path})
+                {"kind": "cloud", "path": path}, self._download_controls.get(dl_key))
             info = None
             while not dl_future.done():
                 info, _text = _next_progress(prog_q, info)
@@ -459,7 +462,8 @@ class BaiduNetdiskPlugin(Star):
                 dl_future = guard.start(
                     download_from_cloud, str(item.get("name") or ""), self._get_max_mb(), prog_q,
                     cloud_dir, "", False, True,
-                    {"kind": "share", "surl": surl, "pwd": pwd, "path": path, "total": total})
+                    {"kind": "share", "surl": surl, "pwd": pwd, "path": path, "total": total},
+                    self._download_controls.get(dl_key))
                 info = None
                 while not dl_future.done():
                     info, _text = _next_progress(prog_q, info)
@@ -563,6 +567,27 @@ class BaiduNetdiskPlugin(Star):
         op = str(body.get("op") or "").strip().lower()
         raw_path = body.get("path") or "/"
         name = self._clean_view_name(body.get("name"))
+
+        if op in ("task_pause", "task_resume", "task_cancel"):
+            key = str(body.get("key") or "")
+            control = self._download_controls.get(key)
+            if control is None:
+                return error_response("任务不在当前插件实例中（可能已结束或插件已重载）")
+            if op == "task_pause":
+                err = control.pause()
+                phase = "已暂停"
+            elif op == "task_resume":
+                err = control.resume()
+                phase = "下载中"
+            else:
+                err = control.cancel()
+                phase = "已取消"
+            if err:
+                return error_response(err)
+            entry = self._download_status.get(key)
+            if entry is not None:
+                entry["phase"] = phase
+            return json_response({"ok": True, "phase": phase})
 
         if op == "login_qr":
             return await self._view_login_qr_start()
@@ -819,6 +844,7 @@ class BaiduNetdiskPlugin(Star):
         if dl_key in self._active_downloads:
             raise _DuplicateDownloadError()
         self._active_downloads[dl_key] = uid
+        self._download_controls[dl_key] = DownloadControl()
         lock = self._user_download_lock(uid)
         sem = _get_download_semaphore()
         queued = state.active_download_slots >= _MAX_CONCURRENT_DOWNLOADS
@@ -849,6 +875,7 @@ class BaiduNetdiskPlugin(Star):
             # 排队期间被取消：worker 还没启动，这里必须立刻归还，否则计数与通道永久泄漏
             self._active_downloads.pop(dl_key, None)
             self._download_status.pop(dl_key, None)
+            self._download_controls.pop(dl_key, None)
             state.active_download_slots -= 1
             if got_sem:
                 sem.release()
@@ -867,6 +894,7 @@ class BaiduNetdiskPlugin(Star):
             released = True
             self._active_downloads.pop(dl_key, None)
             self._download_status.pop(dl_key, None)
+            self._download_controls.pop(dl_key, None)
             _release_download_slot(sem)
             lock.release()
 
@@ -1218,7 +1246,7 @@ class BaiduNetdiskPlugin(Star):
                 label = f"[{info.get('uid') or '?'}] {label}"
             seg = [f"{idx}. {label}",
                    f"{info.get('phase') or '下载中'}", f"已用时 {used}"]
-            if info.get("phase") == "下载中":
+            if info.get("phase") in ("下载中", "已暂停"):
                 current, total, speed = self._download_entry_progress(info)
                 if total > 0 and current > 0:
                     pct = min(current / total * 100, 100.0)
@@ -2125,7 +2153,8 @@ class BaiduNetdiskPlugin(Star):
                 dl_future = guard.start(
                     download_from_cloud, cloud_target, self._get_max_mb(), prog_q,
                     self._cloud_dir_for(uid), _user_bucket(uid), False, True,
-                    {"kind": "chat", "surl": surl, "pwd": pwd, "path": folder_path, "uid": uid})
+                    {"kind": "chat", "surl": surl, "pwd": pwd, "path": folder_path, "uid": uid},
+                    self._download_controls.get(dl_key))
                 await self._watch_download_progress(event, dl_future, prog_q, dl_key)
                 dl = await dl_future
                 if "error" in dl:
@@ -2735,7 +2764,8 @@ class BaiduNetdiskPlugin(Star):
                     download_from_cloud, tr["name"], self._get_max_mb(), prog_q,
                     self._cloud_dir_for(uid), _user_bucket(uid), False, True,
                     {"kind": "chat", "surl": cached["surl"], "pwd": cached["pwd"],
-                     "path": dl_path, "uid": uid})
+                     "path": dl_path, "uid": uid},
+                    self._download_controls.get(dl_key))
                 share_url = f"https://pan.baidu.com/s/{cached['surl']}"
                 consumed: dict = {"by_command": False}
 
