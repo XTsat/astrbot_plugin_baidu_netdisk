@@ -237,6 +237,16 @@ class BaiduNetdiskPlugin(Star):
         else:
             recent = await asyncio.to_thread(_recent_files, state.download_dir or "", 50)
             self._view_recent_cache = (now, recent)
+        active_names = {str(info.get("fname") or "") for info in self._download_status.values()
+                        if info.get("fname")}
+        active_dirs = [str(info.get("dir") or "") for info in self._download_status.values()
+                       if info.get("dir")]
+        for item in recent:
+            item_path = str(item.get("path") or "")
+            item["active"] = (
+                str(item.get("name") or "") in active_names
+                or any(d and item_path.startswith(d.rstrip("/") + os.sep) for d in active_dirs)
+            )
         tool_ready = _ensure_bpcs_exe()
         login = bool(_init_bpcs()) if tool_ready else False
         account = ""
@@ -1186,7 +1196,8 @@ class BaiduNetdiskPlugin(Star):
     def _local_files_for_user(self, uid: str, admin: bool, limit: int = 20) -> list[dict]:
         """本地最近下载文件：普通用户只看到自己 bucket 下的，管理员看全部。"""
         bucket = "" if admin else _user_bucket(uid)
-        files = _recent_files(state.download_dir or "", limit, bucket=bucket)
+        files = [f for f in _recent_files(state.download_dir or "", limit, bucket=bucket)
+                 if not f.get("partial")]  # 重发只允许完整文件，下载中临时文件不提供
         if not admin and bucket:
             # 双保险：即使目录结构异常，也只保留落在自己 bucket 里的文件
             files = [f for f in files if _path_in_bucket(os.path.dirname(f["path"]), bucket)]

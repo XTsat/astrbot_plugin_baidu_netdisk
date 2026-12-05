@@ -397,22 +397,30 @@ function renderRecent(files) {
     els.recentList.innerHTML = emptyState("📄", "还没有下载记录", "下载完成的文件会出现在这里。");
     return;
   }
-  els.recentList.innerHTML = `<div class="file-list">${files.map((file) => `
+  els.recentList.innerHTML = `<div class="file-list">${files.map((file) => {
+    const badge = file.active
+      ? `<span class="file-badge is-active">下载中</span>`
+      : (file.partial ? `<span class="file-badge is-partial">未完成</span>` : "");
+    const actions = (file.active || file.partial)
+      ? `<span class="file-badge-hint">${file.active ? "完成后可操作" : "残留临时文件"}</span>`
+      : `<div class="row-actions">
+          <button class="icon-btn" type="button" data-act="local_rename"
+            data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">重命名</button>
+          <button class="icon-btn is-danger" type="button" data-act="local_delete"
+            data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">删除</button>
+        </div>`;
+    return `
     <div class="file-row">
       <span class="file-icon" aria-hidden="true">${fileIcon(file.name, false)}</span>
       <div class="file-main">
-        <span class="file-name">${escapeHtml(file.name)}</span>
+        <span class="file-name">${escapeHtml(file.name)}${badge}</span>
         <span class="file-path" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>
       </div>
       <span class="file-size">${escapeHtml(formatSize(file.size))}</span>
       <span class="file-time">${escapeHtml(formatTime(file.mtime))}</span>
-      <div class="row-actions">
-        <button class="icon-btn" type="button" data-act="local_rename"
-          data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">重命名</button>
-        <button class="icon-btn is-danger" type="button" data-act="local_delete"
-          data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">删除</button>
-      </div>
-    </div>`).join("")}</div>`;
+      ${actions}
+    </div>`;
+  }).join("")}</div>`;
 }
 
 function renderSidebarFooter(data) {

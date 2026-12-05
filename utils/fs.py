@@ -252,8 +252,6 @@ def _recent_files(root: str, limit: int = 50, max_scan: int = 3000, bucket: str 
         if bucket and not _path_in_bucket(cur, bucket):
             continue  # 继续向下遍历，只是这一层不算
         for name in names:
-            if name.endswith(".BaiduPCS-Go-downloading"):
-                continue  # 下载中临时文件，不算「最近下载」
             scanned += 1
             if scanned > max_scan:
                 break
@@ -262,7 +260,10 @@ def _recent_files(root: str, limit: int = 50, max_scan: int = 3000, bucket: str 
                 st = os.stat(path)
             except OSError:
                 continue
-            found.append({"name": name, "path": path, "size": st.st_size, "mtime": st.st_mtime})
+            partial = name.endswith(".BaiduPCS-Go-downloading")
+            display = name[:-len(".BaiduPCS-Go-downloading")] if partial else name
+            found.append({"name": display, "path": path, "size": st.st_size,
+                          "mtime": st.st_mtime, "partial": partial})
         if scanned > max_scan:
             break
     found.sort(key=lambda item: item["mtime"], reverse=True)
