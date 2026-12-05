@@ -17,6 +17,7 @@ const state = {
 
 const els = {
   loginPill: document.getElementById("login-pill"),
+  vipBadge: document.getElementById("vip-badge"),
   toolPill: document.getElementById("tool-pill"),
   activeBadge: document.getElementById("active-badge"),
   stats: document.getElementById("stats"),
@@ -315,6 +316,13 @@ function renderHeader(data) {
     : "未登录";
   els.loginPill.classList.toggle("is-off", !data.login);
   els.loginPill.querySelector(".pill-text").textContent = loginText;
+
+  const vip = data.account_vip || {};
+  const isSvip = Boolean(vip.is_svip);
+  const isVip = Boolean(vip.is_vip) || isSvip;
+  els.vipBadge.hidden = !isVip;
+  els.vipBadge.textContent = isSvip ? "SVIP" : "VIP";
+  els.vipBadge.classList.toggle("is-svip", isSvip);
 
   els.toolPill.textContent = data.tool_ready ? "工具就绪" : "工具未安装";
   els.toolPill.classList.toggle("is-off", !data.tool_ready);

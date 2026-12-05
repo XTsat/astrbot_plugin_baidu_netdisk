@@ -35,7 +35,7 @@ except ImportError:  # 旧版 AstrBot 没有插件 Web API：视图不会注册�
 
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
 from .core.download import _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
-from .core.panapi import create_cloud_folder, delete_cloud_items, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
+from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
 from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
@@ -117,6 +117,8 @@ class BaiduNetdiskPlugin(Star):
         self._view_recent_cache: tuple[float, list] | None = None
         # 视图触发的后台任务最近一次错误（下载/分享解析失败时展示给页面）
         self._view_last_error: str = ""
+        # 会员状态缓存：(monotonic, data)，避免每次页面轮询都请求百度接口
+        self._view_vip_cache: tuple[float, dict] | None = None
         # 用户级串行锁：同一用户的两个下载任务不能同时跑（共用同一个转存目录，
         # 并发时会把对方的文件算进本次结果、也会互相踩转存目录）
         self._user_locks = {}
@@ -251,12 +253,20 @@ class BaiduNetdiskPlugin(Star):
         tool_ready = _ensure_bpcs_exe()
         login = bool(_init_bpcs()) if tool_ready else False
         account = ""
+        account_vip: dict = {}
         if login:
             user = _first_bpcs_user(_load_bpcs_config(quiet=True) or {})
             account = str(user.get("name") or user.get("uid") or "")
+            vip_cache = self._view_vip_cache
+            if vip_cache is not None and now - vip_cache[0] < 300:
+                account_vip = vip_cache[1]
+            else:
+                account_vip = await asyncio.to_thread(get_account_vip)
+                self._view_vip_cache = (now, account_vip)
         return json_response({
             "login": login,
             "account": account,
+            "account_vip": account_vip,
             "tool_ready": tool_ready,
             "download_dir": state.download_dir or "",
             "cloud_dir": state.cloud_save_dir or "",

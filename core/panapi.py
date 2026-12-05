@@ -388,6 +388,35 @@ def _list_share_tree_api(surl: str, pwd: str) -> dict:
     lines.append(_TREE_NUM_HINT)
     return {"text": "\n".join(lines), "items": items}
 
+def get_account_vip() -> dict:
+    """读取当前登录账号的会员状态（只读，失败返回空 dict，不阻塞页面渲染）。"""
+    sess = _build_pan_session()
+    if sess is None:
+        return {}
+    try:
+        r = sess.get(
+            "https://pan.baidu.com/api/gettemplatevariable",
+            params={"fields": json.dumps(["is_vip", "is_svip", "vip_type", "username"]),
+                    "app_id": "250528", "web": "1", "clienttype": "0"},
+            headers={"Referer": "https://pan.baidu.com/disk/main"}, timeout=15)
+        j = r.json()
+    except Exception as e:
+        logger.warning(f"[baidu_netdisk] ⚠️ 读取会员状态失败: {e}")
+        return {}
+    if j.get("errno") != 0:
+        return {}
+    res = j.get("result") or {}
+    try:
+        return {
+            "is_vip": bool(int(res.get("is_vip") or 0)),
+            "is_svip": bool(int(res.get("is_svip") or 0)),
+            "vip_type": int(res.get("vip_type") or 0),
+            "username": str(res.get("username") or ""),
+        }
+    except (TypeError, ValueError):
+        return {"is_vip": bool(res.get("is_vip")), "is_svip": bool(res.get("is_svip")),
+                "vip_type": 0, "username": str(res.get("username") or "")}
+
 def list_my_disk(path: str = "/") -> dict:
     """列出自己网盘的某个目录（只读，供 WebUI 视图浏览「我的网盘」）。
 
