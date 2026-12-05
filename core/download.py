@@ -73,11 +73,15 @@ def _next_progress(prog_q: "queue.Queue", file_info: tuple | None) -> tuple[tupl
     return file_info, None
 
 def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue.Queue" = None,
-                        cloud_dir: str = "", bucket: str = "") -> dict:
+                        cloud_dir: str = "", bucket: str = "", absolute: bool = False,
+                        delete_remote: bool = True) -> dict:
     """从网盘下载指定路径的文件或文件夹（不转存，直接下载已有文件）。
 
     cloud_dir: 网盘目录，留空则用全局 state.cloud_save_dir（调用方通常传本用户的转存子目录）。
     bucket: 本次任务在网盘目录中的隔离子目录名，用于把下载结果精确归属到本次任务。
+    absolute: 路径本身就是网盘绝对路径（视图下载自己的网盘文件时用，不再拼 cloud_dir）。
+    delete_remote: 下载成功后是否按 auto_delete_cloud 删除云端源文件；视图下载必须为 False，
+        否则会把用户自己网盘里的原文件删掉。
     progress_queue: 可选，传入 queue.Queue 后，下载过程中会向队列放入进度信息。
     """
     path_error = _validate_remote_path(cloud_path)
@@ -85,7 +89,10 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
         return {"error": path_error}
     cloud_dir = cloud_dir or state.cloud_save_dir or DEFAULT_CLOUD_SAVE_DIR
     if cloud_path:
-        full_path = f"{cloud_dir}/{cloud_path.strip('/')}"
+        # absolute=True 用于「我的网盘」视图直接下载自己的网盘文件：路径本身就是绝对路径
+        full_path = cloud_path.rstrip("/") if absolute else f"{cloud_dir}/{cloud_path.strip('/')}"
+        if absolute and not full_path.startswith("/"):
+            full_path = "/" + full_path
         file_name = full_path.rstrip("/").split("/")[-1]
     else:
         full_path = cloud_dir
@@ -244,7 +251,7 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
             return {"error": f"文件夹「{file_name}」下载完成但未在本地找到文件"
                              f"（下载目录：{state.download_dir}），可重试或把日志发给管理员"}
         _manifest_add([d["path"] for d in downloaded])
-        if state.auto_delete_cloud:
+        if state.auto_delete_cloud and delete_remote:
             _run_bpcs(["rm", full_path], timeout=30)
         return {"path": state.download_dir, "name": file_name, "size": 0, "is_dir": True, "files": downloaded}
     else:
@@ -328,7 +335,7 @@ def download_from_cloud(cloud_path: str, max_mb: int = 0, progress_queue: "queue
                 return {"error": "下载完成但文件不完整（大小与云端不符），已放弃发送"}
             return {"error": "下载完成但未找到文件"}
         _manifest_add([local_path])
-        if state.auto_delete_cloud:
+        if state.auto_delete_cloud and delete_remote:
             _run_bpcs(["rm", full_path], timeout=30)
         try:
             local_size = os.path.getsize(local_path)

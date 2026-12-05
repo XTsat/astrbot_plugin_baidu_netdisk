@@ -28,7 +28,14 @@ const els = {
   crumbs: document.getElementById("crumbs"),
   cloudList: document.getElementById("cloud-list"),
   cloudUp: document.getElementById("cloud-up"),
+  cloudMkdir: document.getElementById("cloud-mkdir"),
   toast: document.getElementById("toast"),
+  modal: document.getElementById("modal"),
+  modalTitle: document.getElementById("modal-title"),
+  modalDesc: document.getElementById("modal-desc"),
+  modalInput: document.getElementById("modal-input"),
+  modalOk: document.getElementById("modal-ok"),
+  modalCancel: document.getElementById("modal-cancel"),
 };
 
 /* ---- bridge ---- */
@@ -112,6 +119,70 @@ async function apiGet(endpoint, params) {
     return result.data;
   }
   return result;
+}
+
+async function apiPost(endpoint, body) {
+  if (!state.bridge) throw new Error("bridge 未就绪");
+  const result = await state.bridge.apiPost(endpoint, body || {});
+  if (result && typeof result === "object" && "status" in result && "data" in result) {
+    return result.data;
+  }
+  return result;
+}
+
+/* ---- 自定义确认 / 输入弹窗（沙箱没有 allow-modals，不能用 window.confirm） ---- */
+
+let modalResolve = null;
+
+function openModal({ title, desc, value = "", withInput = false, confirmText = "确定" }) {
+  return new Promise((resolve) => {
+    modalResolve = resolve;
+    els.modalTitle.textContent = title;
+    els.modalDesc.textContent = desc || "";
+    els.modalInput.hidden = !withInput;
+    els.modalInput.value = value;
+    els.modalOk.textContent = confirmText;
+    els.modal.hidden = false;
+    if (withInput) {
+      setTimeout(() => {
+        els.modalInput.focus();
+        els.modalInput.select();
+      }, 30);
+    } else {
+      els.modalOk.focus();
+    }
+  });
+}
+
+function closeModal(value) {
+  els.modal.hidden = true;
+  const resolve = modalResolve;
+  modalResolve = null;
+  if (resolve) resolve(value);
+}
+
+async function confirmAction(title, desc, confirmText = "确定") {
+  return (await openModal({ title, desc, confirmText })) === true;
+}
+
+async function promptAction(title, desc, value = "", confirmText = "保存") {
+  const result = await openModal({ title, desc, value, withInput: true, confirmText });
+  if (result === false || result === null || result === undefined) return "";
+  return String(result).trim();
+}
+
+async function runAction(op, payload) {
+  try {
+    const result = await apiPost("action", { op, ...payload });
+    if (result && result.message) toast(result.message);
+    else toast("操作已完成");
+    if (op.startsWith("cloud_") && op !== "cloud_download") {
+      await loadCloud(state.path, { silent: true });
+    }
+    await loadOverview({ silent: true });
+  } catch (error) {
+    toast(`操作失败：${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /* ---- 概览 ---- */
@@ -223,6 +294,12 @@ function renderRecent(files) {
       </div>
       <span class="file-size">${escapeHtml(formatSize(file.size))}</span>
       <span class="file-time">${escapeHtml(formatTime(file.mtime))}</span>
+      <div class="row-actions">
+        <button class="icon-btn" type="button" data-act="local_rename"
+          data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">重命名</button>
+        <button class="icon-btn is-danger" type="button" data-act="local_delete"
+          data-path="${escapeHtml(file.path)}" data-name="${escapeHtml(file.name)}">删除</button>
+      </div>
     </div>`).join("")}</div>`;
 }
 
@@ -280,27 +357,28 @@ function renderCloud() {
     const icon = fileIcon(item.name, item.is_dir);
     const size = item.is_dir ? "—" : formatSize(item.size);
     const time = formatTime(item.mtime);
-    if (item.is_dir) {
-      return `
-        <button class="file-row" type="button" data-path="${escapeHtml(item.path)}">
-          <span class="file-icon is-dir" aria-hidden="true">${icon}</span>
-          <span class="file-main">
-            <span class="file-name">${escapeHtml(item.name)}</span>
-            <span class="file-path">文件夹</span>
-          </span>
-          <span class="file-size">${size}</span>
-          <span class="file-time">${time}</span>
-        </button>`;
-    }
+    const nameHtml = item.is_dir
+      ? `<button class="file-open" type="button" data-path="${escapeHtml(item.path)}">${escapeHtml(item.name)}</button>`
+      : `<span class="file-name">${escapeHtml(item.name)}</span>`;
+    const sub = item.is_dir ? "文件夹" : escapeHtml(item.path);
     return `
       <div class="file-row">
-        <span class="file-icon" aria-hidden="true">${icon}</span>
+        <span class="file-icon${item.is_dir ? " is-dir" : ""}" aria-hidden="true">${icon}</span>
         <div class="file-main">
-          <span class="file-name">${escapeHtml(item.name)}</span>
-          <span class="file-path" title="${escapeHtml(item.path)}">${escapeHtml(item.path)}</span>
+          ${nameHtml}
+          <span class="file-path" title="${escapeHtml(item.path)}">${sub}</span>
         </div>
         <span class="file-size">${size}</span>
         <span class="file-time">${time}</span>
+        <div class="row-actions">
+          <button class="icon-btn" type="button" data-act="cloud_download"
+            data-path="${escapeHtml(item.path)}" data-name="${escapeHtml(item.name)}">下载</button>
+          <button class="icon-btn" type="button" data-act="cloud_rename"
+            data-path="${escapeHtml(item.path)}" data-name="${escapeHtml(item.name)}"
+            data-fs-id="${escapeHtml(item.fs_id || "")}">重命名</button>
+          <button class="icon-btn is-danger" type="button" data-act="cloud_delete"
+            data-path="${escapeHtml(item.path)}" data-name="${escapeHtml(item.name)}">删除</button>
+        </div>
       </div>`;
   }).join("");
   els.cloudList.innerHTML = `<div class="file-list">${rows}</div>` +
@@ -370,6 +448,42 @@ function stopPolling() {
   state.timer = null;
 }
 
+async function handleCloudAction(button) {
+  const act = button.dataset.act || "";
+  const path = button.dataset.path || "";
+  const name = button.dataset.name || "";
+  if (act === "cloud_download") {
+    await runAction(act, { path });
+    return;
+  }
+  if (act === "cloud_rename") {
+    const newName = await promptAction("重命名", `将「${name}」重命名为：`, name);
+    if (!newName || newName === name) return;
+    await runAction(act, { path, fs_id: button.dataset.fsId || "", name: newName });
+    return;
+  }
+  if (act === "cloud_delete") {
+    if (!(await confirmAction("删除文件", `确定删除「${name}」？\n删除后无法恢复。`, "删除"))) return;
+    await runAction(act, { path, name });
+  }
+}
+
+async function handleLocalAction(button) {
+  const act = button.dataset.act || "";
+  const path = button.dataset.path || "";
+  const name = button.dataset.name || "";
+  if (act === "local_rename") {
+    const newName = await promptAction("重命名本地文件", `将「${name}」重命名为：`, name);
+    if (!newName || newName === name) return;
+    await runAction(act, { path, name: newName });
+    return;
+  }
+  if (act === "local_delete") {
+    if (!(await confirmAction("删除本地文件", `确定删除「${name}」？\n只删除本地文件，云端不受影响。`, "删除"))) return;
+    await runAction(act, { path, name });
+  }
+}
+
 function bindEvents() {
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.addEventListener("click", () => setTab(item.dataset.tab || "downloads"));
@@ -377,6 +491,10 @@ function bindEvents() {
 
   document.getElementById("refresh-downloads").addEventListener("click", () => loadOverview());
   document.getElementById("cloud-refresh").addEventListener("click", () => loadCloud(state.path));
+  els.cloudMkdir.addEventListener("click", async () => {
+    const name = await promptAction("新建文件夹", `在 ${state.path || "/"} 下新建文件夹：`, "新建文件夹", "创建");
+    if (name) await runAction("cloud_mkdir", { path: state.path || "/", name });
+  });
   els.cloudUp.addEventListener("click", () => {
     const current = state.path || "/";
     if (current === "/") return;
@@ -391,8 +509,39 @@ function bindEvents() {
   });
 
   els.cloudList.addEventListener("click", (event) => {
-    const row = event.target.closest("button.file-row");
-    if (row && row.dataset.path) loadCloud(row.dataset.path);
+    const action = event.target.closest("button[data-act]");
+    if (action) {
+      handleCloudAction(action);
+      return;
+    }
+    const open = event.target.closest("button.file-open");
+    if (open && open.dataset.path) loadCloud(open.dataset.path);
+  });
+
+  els.recentList.addEventListener("click", (event) => {
+    const action = event.target.closest("button[data-act]");
+    if (action) handleLocalAction(action);
+  });
+
+  els.modalOk.addEventListener("click", () => {
+    if (els.modalInput.hidden) {
+      closeModal(true);
+      return;
+    }
+    closeModal(els.modalInput.value.trim() || false);
+  });
+  els.modalCancel.addEventListener("click", () => closeModal(false));
+  els.modalInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      closeModal(els.modalInput.value.trim() || false);
+    }
+  });
+  els.modal.addEventListener("click", (event) => {
+    if (event.target === els.modal) closeModal(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !els.modal.hidden) closeModal(false);
   });
 
   window.addEventListener("beforeunload", () => {

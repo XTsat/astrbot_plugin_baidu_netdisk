@@ -35,7 +35,7 @@ except ImportError:  # 旧版 AstrBot 没有插件 Web API：视图不会注册�
 
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
 from .core.download import _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
-from .core.panapi import list_my_disk, list_share_content, _list_share_tree_api, _share_switch_lock, _transfer_via_api
+from .core.panapi import create_cloud_folder, delete_cloud_items, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
 from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
@@ -194,6 +194,7 @@ class BaiduNetdiskPlugin(Star):
         base = "/astrbot_plugin_baidu_netdisk"
         register_api(f"{base}/overview", self.api_view_overview, ["GET"], "百度网盘视图：概览与下载任务")
         register_api(f"{base}/cloud", self.api_view_cloud, ["GET"], "百度网盘视图：我的网盘文件")
+        register_api(f"{base}/action", self.api_view_action, ["POST"], "百度网盘视图：网盘与本地文件操作")
 
     @staticmethod
     def _normalize_view_path(raw: object) -> str | None:
@@ -269,6 +270,143 @@ class BaiduNetdiskPlugin(Star):
         if "error" in result:
             return error_response(str(result["error"]), 400)
         return json_response(result)
+
+    @staticmethod
+    def _clean_view_name(raw: object) -> str:
+        """重命名/新建用的名字：拒绝空、路径分隔符、控制字符与过长名称。"""
+        name = str(raw or "").strip()
+        if not name or name in (".", "..") or len(name) > 255:
+            return ""
+        if "/" in name or "\\" in name or any(ord(ch) < 32 for ch in name):
+            return ""
+        return name
+
+    @staticmethod
+    def _local_action_path(raw: object) -> str:
+        path = str(raw or "").strip()
+        if not path or not _is_inside_download_dir(path) or not os.path.isfile(path):
+            return ""
+        return path
+
+    def _start_view_download(self, path: str) -> str:
+        """从视图发起「下载自己网盘文件」的后台任务；返回错误文案，成功为空串。"""
+        key = f"view:download:{path}"
+        if key in self._active_downloads or key in self._pending_jobs:
+            return "该文件已经在下载中"
+        self._spawn_background_job(self._job_view_download(path), key, "webui", path)
+        return ""
+
+    async def _job_view_download(self, path: str) -> None:
+        """视图触发的下载：只落本地、不发送；完成后出现在「最近下载」，可用 /pan send 重发。"""
+        dl_key = f"view:download:{path}"
+        try:
+            guard, _queued = await self._begin_download("webui", dl_key, path)
+        except _DuplicateDownloadError:
+            logger.warning(f"[baidu_netdisk] ⚠️ 视图下载重复: {path}")
+            return
+        dl_future: asyncio.Future | None = None
+        try:
+            if not _ensure_bpcs_exe():
+                install_err = await self._ensure_bpcs_ready()
+                if install_err:
+                    logger.error(f"[baidu_netdisk] ❌ 视图下载前自动安装失败: {install_err}")
+                    return
+            self._set_download_phase(dl_key, "下载中")
+            prog_q = queue.Queue()
+            dl_future = guard.start(
+                download_from_cloud, path, self._get_max_mb(), prog_q, "", "", True, False)
+            info = None
+            while not dl_future.done():
+                info, _text = _next_progress(prog_q, info)
+                if info:
+                    self._note_download_progress(dl_key, info)
+                await self._interruptible_sleep(dl_future, 1)
+            result = await dl_future
+            if "error" in result:
+                logger.error(f"[baidu_netdisk] ❌ 视图下载失败: {result['error']}")
+            else:
+                logger.info(f"[baidu_netdisk] 视图下载完成: {path} -> {result.get('path')}")
+                self._view_recent_cache = None
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"[baidu_netdisk] ❌ 视图下载任务异常: {e}")
+        finally:
+            if dl_future is None:
+                guard.abandon()
+            elif not dl_future.done():
+                logger.warning(f"[baidu_netdisk] ⚠️ 视图下载任务被取消，下载仍在继续: {path}")
+
+    async def api_view_action(self) -> object:
+        """视图写操作：网盘下载 / 删除 / 重命名 / 新建文件夹，以及本地文件删除 / 重命名。"""
+        if request is None:
+            return error_response("当前 AstrBot 不支持插件 Web API")
+        try:
+            body = await request.json(default={})
+        except Exception as e:
+            return error_response(f"请求格式不正确：{e}", 400)
+        if not isinstance(body, dict):
+            return error_response("请求格式不正确", 400)
+        op = str(body.get("op") or "").strip().lower()
+        raw_path = body.get("path") or "/"
+        name = self._clean_view_name(body.get("name"))
+
+        if op.startswith("cloud_"):
+            path = self._normalize_view_path(raw_path)
+            if path is None:
+                return error_response("路径不合法", 400)
+            if path == "/" and op in ("cloud_download", "cloud_delete", "cloud_rename"):
+                return error_response("不能对根目录执行该操作", 400)
+            if op == "cloud_download":
+                if not _init_bpcs():
+                    return error_response("百度网盘未登录：请先在聊天里完成 /pan login 再下载", 400)
+                err = self._start_view_download(path)
+                if err:
+                    return error_response(err, 400)
+                return json_response({"ok": True, "message": "已开始下载，完成后会出现在「最近下载」，可用 /pan send 发送"})
+            if op in ("cloud_delete", "cloud_rename", "cloud_mkdir"):
+                if op == "cloud_delete":
+                    result = await asyncio.to_thread(delete_cloud_items, [path])
+                elif op == "cloud_rename":
+                    if not name:
+                        return error_response("新名称不合法", 400)
+                    result = await asyncio.to_thread(rename_cloud_item, path, str(body.get("fs_id") or ""), name)
+                else:
+                    if not name:
+                        return error_response("文件夹名不合法", 400)
+                    result = await asyncio.to_thread(create_cloud_folder, path, name)
+                if "error" in result:
+                    return error_response(str(result["error"]), 400)
+                return json_response({"ok": True})
+            return error_response("未知操作", 400)
+        if op == "local_delete":
+            local = self._local_action_path(raw_path)
+            if not local:
+                return error_response("文件不存在或不在下载目录内", 400)
+            try:
+                os.remove(local)
+            except OSError as e:
+                return error_response(f"删除失败：{e}", 400)
+            self._view_recent_cache = None
+            return json_response({"ok": True})
+        if op == "local_rename":
+            local = self._local_action_path(raw_path)
+            if not local:
+                return error_response("文件不存在或不在下载目录内", 400)
+            if not name:
+                return error_response("新名称不合法", 400)
+            target = os.path.join(os.path.dirname(local), name)
+            if not _is_inside_download_dir(target):
+                return error_response("目标路径不合法", 400)
+            if os.path.exists(target):
+                return error_response("同名文件已存在", 400)
+            try:
+                os.rename(local, target)
+            except OSError as e:
+                return error_response(f"重命名失败：{e}", 400)
+            self._view_recent_cache = None
+            return json_response({"ok": True, "path": target})
+        return error_response("未知操作", 400)
 
     def _auto_login_bduss(self, bduss: str) -> None:
         time.sleep(2)  # 等待 _init_bpcs 先跑完

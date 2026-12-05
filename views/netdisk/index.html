@@ -84,9 +84,10 @@
             <div class="page-head">
               <div>
                 <h1>我的网盘</h1>
-                <p class="page-sub">浏览当前登录账号的网盘文件</p>
+                <p class="page-sub">浏览与管理当前登录账号的网盘文件</p>
               </div>
               <div class="page-actions">
+                <button class="btn btn-ghost" type="button" id="cloud-mkdir">新建文件夹</button>
                 <button class="btn btn-ghost" type="button" id="cloud-up">上一级</button>
                 <button class="btn btn-ghost" type="button" id="cloud-refresh">刷新</button>
               </div>
@@ -98,6 +99,18 @@
             </section>
           </section>
         </main>
+      </div>
+
+      <div class="modal" id="modal" hidden>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+          <h3 id="modal-title"></h3>
+          <p id="modal-desc"></p>
+          <input class="modal-input" id="modal-input" type="text" hidden />
+          <div class="modal-actions">
+            <button class="btn" type="button" id="modal-cancel">取消</button>
+            <button class="btn btn-primary" type="button" id="modal-ok">确定</button>
+          </div>
+        </div>
       </div>
 
       <div class="toast" id="toast" role="status" hidden></div>

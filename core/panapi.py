@@ -1,5 +1,6 @@
 """核心层：百度网盘 Web API（分享预检、转存、目录树）。"""
 
+import json
 import re
 import requests as _req
 import threading
@@ -429,9 +430,68 @@ def list_my_disk(path: str = "/") -> dict:
             "is_dir": is_dir,
             "size": int(f.get("size") or 0),
             "mtime": int(f.get("server_mtime") or 0),
+            "fs_id": str(f.get("fs_id") or ""),
         })
     items.sort(key=lambda item: (not item["is_dir"], item["name"].lower()))
     return {"path": path or "/", "items": items, "has_more": bool(j.get("has_more"))}
+
+def _filemanager_post(sess: object, token: str, opera: str, data: dict) -> dict:
+    """调用百度网盘 filemanager 接口（删除 / 重命名 / 新建目录），返回 {"error"} 或 {"ok": True}。"""
+    params = {"opera": opera, "async": "0", "channel": "chunlei", "web": "1",
+              "app_id": "250528", "clienttype": "0"}
+    if token:
+        params["bdstoken"] = token
+    try:
+        r = sess.post("https://pan.baidu.com/api/filemanager", params=params, data=data,
+                      headers={"Referer": "https://pan.baidu.com/disk/main"}, timeout=20)
+    except Exception as e:
+        logger.error(f"[baidu_netdisk] ❌ 网盘操作失败（{opera}）: {e}")
+        return {"error": f"访问百度网盘失败（{type(e).__name__}），请稍后重试"}
+    try:
+        j = r.json()
+    except ValueError:
+        return {"error": "百度网盘返回了无法解析的内容，请稍后重试"}
+    if j.get("errno") == 0:
+        return {"ok": True}
+    reason = j.get("show_msg") or j.get("err_msg") or f"errno={j.get('errno')}"
+    return {"error": f"网盘操作失败：{reason}"}
+
+def delete_cloud_items(paths: list[str]) -> dict:
+    """删除自己网盘里的文件 / 文件夹（彻底删除，不经过回收站）。"""
+    sess = _build_pan_session()
+    if sess is None:
+        return {"error": _MSG_NEED_LOGIN}
+    clean = [p for p in (str(x or "").strip() for x in paths) if p.startswith("/")]
+    if not clean:
+        return {"error": "没有指定要删除的路径"}
+    return _filemanager_post(sess, _get_bdstoken(sess), "delete",
+                             {"filelist": json.dumps(clean, ensure_ascii=False)})
+
+def rename_cloud_item(path: str, fs_id: str, new_name: str) -> dict:
+    """重命名自己网盘里的文件 / 文件夹（fs_id 由目录列表提供）。"""
+    sess = _build_pan_session()
+    if sess is None:
+        return {"error": _MSG_NEED_LOGIN}
+    if not path.startswith("/") or not new_name:
+        return {"error": "路径或新名称不合法"}
+    try:
+        item_id = int(str(fs_id))
+    except (TypeError, ValueError):
+        return {"error": "缺少有效的文件标识（fs_id），请刷新目录后重试"}
+    filelist = [{"id": item_id, "path": path, "newname": new_name}]
+    return _filemanager_post(sess, _get_bdstoken(sess), "rename",
+                             {"filelist": json.dumps(filelist, ensure_ascii=False)})
+
+def create_cloud_folder(parent: str, name: str) -> dict:
+    """在自己网盘的某个目录下新建文件夹。"""
+    sess = _build_pan_session()
+    if sess is None:
+        return {"error": _MSG_NEED_LOGIN}
+    if not parent.startswith("/") or not name:
+        return {"error": "路径或文件夹名不合法"}
+    return _filemanager_post(sess, _get_bdstoken(sess), "create", {
+        "path": parent, "size": "0", "isdir": "1", "block_list": "[]", "newname": name,
+    })
 
 def list_share_content(surl: str, pwd: str = "") -> dict:
     """列出分享目录树（API 直连，不转存、不占网盘空间）。"""
