@@ -249,6 +249,8 @@ def _recent_files(root: str, limit: int = 50, max_scan: int = 3000) -> list:
     scanned = 0
     for cur, _dirs, names in os.walk(root):
         for name in names:
+            if name.endswith(".BaiduPCS-Go-downloading"):
+                continue  # 下载中临时文件，不算「最近下载」
             scanned += 1
             if scanned > max_scan:
                 break
