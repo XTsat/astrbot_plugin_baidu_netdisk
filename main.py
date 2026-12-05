@@ -41,7 +41,7 @@ from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, migrate_flat_config
 from .utils.bpcs import _first_bpcs_user, _init_bpcs, _load_bpcs_config, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
-from .utils.fs import _notice_queue, _notice_take, _recent_files, _schedule_local_cleanup, _user_bucket
+from .utils.fs import _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
 from .utils.link import parse_share_link
 from .utils.size import _format_size
@@ -854,6 +854,54 @@ class BaiduNetdiskPlugin(Star):
             accepted.append(path)
         return accepted, skipped
 
+    def _local_files_for_user(self, uid: str, admin: bool, limit: int = 20) -> list[dict]:
+        """本地最近下载文件：普通用户只看到自己 bucket 下的，管理员看全部。"""
+        bucket = "" if admin else _user_bucket(uid)
+        files = _recent_files(state.download_dir or "", limit, bucket=bucket)
+        if not admin and bucket:
+            # 双保险：即使目录结构异常，也只保留落在自己 bucket 里的文件
+            files = [f for f in files if _path_in_bucket(os.path.dirname(f["path"]), bucket)]
+        return files
+
+    def _render_local_files(self, files: list[dict], admin: bool) -> str:
+        if not files:
+            return "📭 本地还没有可重发的文件。"
+        lines = ["📂 最近下载（用 /pan send <序号> 直接重新发送）："]
+        for idx, item in enumerate(files, 1):
+            when = time.strftime("%m-%d %H:%M", time.localtime(float(item.get("mtime") or 0)))
+            lines.append(f"{idx}. {item['name']}  （{_format_size(str(item.get('size') or 0))} · {when}）")
+        if admin:
+            lines.append("💡 你是管理员，列表包含所有用户的文件。")
+        return "\n".join(lines)
+
+    async def _send_local_dispatch(self, event: AstrMessageEvent, parts: list[str],
+                                   uid: str) -> AsyncGenerator[MessageEventResult, None]:
+        """本地文件重发：不带序号列出最近下载，带序号直接发送（不重新转存/下载）。"""
+        admin = self._is_plugin_admin(event)
+        files = self._local_files_for_user(uid, admin)
+        if len(parts) < 2:
+            yield event.plain_result(self._render_local_files(files, admin))
+            return
+        raw = parts[1].strip()
+        if not raw.isdigit():
+            yield event.plain_result("用法: /pan send [序号]；不带序号先查看本地最近下载的文件")
+            return
+        index = int(raw)
+        if index < 1 or index > len(files):
+            yield event.plain_result(f"❌ 序号超出范围（当前列表 {len(files)} 项），发送 /pan send 查看最新列表")
+            return
+        target = files[index - 1]
+        path = str(target.get("path") or "")
+        if not _is_inside_download_dir(path) or not os.path.isfile(path):
+            yield event.plain_result("❌ 文件已不存在或不在下载目录内，无法重发")
+            return
+        dl = {"path": path, "name": str(target.get("name") or ""), "size": int(target.get("size") or 0)}
+        yield event.plain_result(f"⏳ 正在重新发送：{dl['name']} ...")
+        if await self._send_file(event, dl, ""):
+            yield event.plain_result(f"✅ 已重新发送：{dl['name']}")
+        else:
+            yield event.plain_result(f"📁 发送未成功，文件仍在本地：{path}")
+
     def _is_plugin_admin(self, event: AstrMessageEvent) -> bool:
         """机器人管理员，或配置在「插件管理员」里的用户。
 
@@ -1313,7 +1361,7 @@ class BaiduNetdiskPlugin(Star):
             "- 转存：说「转存一下」「存到我的网盘」（pan_transfer）\n"
             "- 按条件挑：说「下载所有 PDF」（pan_pick）\n"
             "- 进度：说「下到哪了」（pan_status）\n"
-            "对应命令：/pan <链接>、/pan down <序号或路径>、/pan pick <描述>、/pan status"
+            "对应命令：/pan <链接>、/pan down <序号或路径>、/pan pick <描述>、/pan status、/pan send [序号]"
         )
 
     @filter.llm_tool(name="pan_login_status")
@@ -1804,6 +1852,7 @@ class BaiduNetdiskPlugin(Star):
                 "/pan look  重新查看目录树（序号不变）",
                 "/pan status  查看自己进行中的下载进度（百分比按本地文件大小估算）",
                 "/pan status all  管理员查看所有用户的下载 / 转存任务",
+                "/pan send [序号]  重新发送本地最近下载的文件（不带序号查看列表）",
                 "/pan pick <描述>  让模型从目录里按描述挑选并下载，如 /pan pick 下载所有 PDF",
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
@@ -1915,6 +1964,11 @@ class BaiduNetdiskPlugin(Star):
                 yield event.plain_result("⛔ 只有管理员可以查看全部任务；普通用户只能看自己的进度（/pan status）")
                 return
             yield event.plain_result(self._render_download_status(uid, show_all))
+            return
+
+        if parts[0].lower() == "send":
+            async for result in self._send_local_dispatch(event, parts, uid):
+                yield result
             return
 
         # 与上面的权限门保持同样的大小写处理，否则 /pan LOGIN 会绕过分发被当成分享链接解析

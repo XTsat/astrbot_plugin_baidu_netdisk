@@ -239,15 +239,18 @@ def _snapshot_local_files(root: str) -> dict:
         snap[p] = (st.st_size, st.st_mtime_ns)
     return snap
 
-def _recent_files(root: str, limit: int = 50, max_scan: int = 3000) -> list:
-    """按修改时间倒序收集目录下最近的若干文件（供 WebUI 视图展示）。
+def _recent_files(root: str, limit: int = 50, max_scan: int = 3000, bucket: str = "") -> list:
+    """按修改时间倒序收集目录下最近的若干文件（供 WebUI 视图与 /pan send 使用）。
 
+    bucket 非空时只收该隔离子目录下的文件（普通用户只能看到/重发自己的文件）；
     只做展示用途：限制扫描数量，避免下载目录很大时把请求拖住。"""
     if not root or not os.path.isdir(root):
         return []
     found: list[dict] = []
     scanned = 0
     for cur, _dirs, names in os.walk(root):
+        if bucket and not _path_in_bucket(cur, bucket):
+            continue  # 继续向下遍历，只是这一层不算
         for name in names:
             if name.endswith(".BaiduPCS-Go-downloading"):
                 continue  # 下载中临时文件，不算「最近下载」
