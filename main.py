@@ -644,6 +644,18 @@ class BaiduNetdiskPlugin(Star):
         """是否允许工具下载时在证书校验失败后退回不校验模式（默认关，见配置项 allow_insecure_tls）。"""
         return _config_bool(self.config, "allow_insecure_tls", False)
 
+    async def _ensure_bpcs_ready(self) -> str:
+        """确保 BaiduPCS-Go 可用：缺失时自动下载，成功返回空串、失败返回给用户看的文案。
+
+        下载来源固定（GitHub 官方 release + 已知加速镜像），失败后进入冷却期，
+        因此普通用户触发也只会下载一次、不会反复拉取。调用方应在调用前先 yield 进度提示。"""
+        if _ensure_bpcs_exe():
+            return ""
+        if await asyncio.to_thread(_auto_download_bpcs, self._allow_insecure_tls()):
+            return ""
+        return (f"❌ {_BPCS_EXE_NAME} 自动下载失败：{state.auto_dl_last_error or '未知原因'}。\n"
+                "💡 稍后重试即可；管理员也可执行 /pan pcs 立即重试，或 /pan pcs <加速镜像地址> 换源下载。")
+
     def _get_zip_max_mb(self) -> int:
         """文件夹打包 zip 的体积上限（MB），0 = 不限制。"""
         return _config_int(self.config, "zip_max_size", _ZIP_MAX_MB_DEFAULT, minimum=0)
@@ -1367,9 +1379,10 @@ class BaiduNetdiskPlugin(Star):
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
                 "/pan download <链接> [密码]  解析后自动下载整个分享",
+                "💡 首次登录或下载时会自动安装 BaiduPCS-Go，无需手动执行 /pan pcs",
                 "（以下命令仅管理员可用，可在插件配置「插件管理员」中授权他人；它们会改变全群共用的账号与工具）",
                 "/pan login  登录/退出统一入口（发送 /pan login 查看登录菜单）",
-                "/pan pcs  下载/更新 BaiduPCS-Go 工具（直连失败时自动挑选可用加速镜像）",
+                "/pan pcs  修复/更新 BaiduPCS-Go（首次登录或下载会自动安装，通常无需手动执行）",
                 "/pan pcs git  强制直连 GitHub 官方原始链接（不用代理、不用镜像）",
                 "/pan pcs <代理URL>  通过加速代理下载并保存（如 https://gh-proxy.org/）",
                 "/pan pcs off  清除已保存的加速代理",
@@ -1395,7 +1408,7 @@ class BaiduNetdiskPlugin(Star):
             if not self._is_plugin_admin(event):
                 yield event.plain_result(
                     "⛔ /pan pcs 仅管理员可用。\n"
-                    f"💡 普通用户无需手动操作：管理员登录后插件会自动下载所需的 {_BPCS_EXE_NAME}。"
+                    f"💡 普通用户无需手动操作：首次登录或下载时插件会自动安装所需的 {_BPCS_EXE_NAME}，仅在安装失败或需要换源时才用 /pan pcs。"
                 )
                 return
             state.auto_dl_failed = False  # 手动下载即重试自动下载标记
@@ -1433,9 +1446,9 @@ class BaiduNetdiskPlugin(Star):
                         return
                 else:
                     yield event.plain_result("用法: /pan pcs [git|off|<加速镜像地址>]")
-                    yield event.plain_result("  /pan pcs              下载/更新工具（直连失败时自动挑选可用加速镜像）")
+                    yield event.plain_result("  /pan pcs              修复/更新工具（通常无需手动执行：首次登录或下载会自动安装）")
                     yield event.plain_result("  /pan pcs git          强制直连 GitHub 官方原始链接（不用代理、不用镜像）")
-                    yield event.plain_result("  /pan pcs <镜像地址>   指定加速镜像下载并保存（如 https://gh-proxy.org/，登录时自动下载也生效）")
+                    yield event.plain_result("  /pan pcs <镜像地址>   指定加速镜像下载并保存（如 https://gh-proxy.org/，之后的自动安装也生效）")
                     yield event.plain_result("  /pan pcs off          清除已保存的加速代理，回到自动挑选镜像")
                     return
             # 默认流程：GitHub 官方 latest release；已保存代理则只走它，否则直连失败后自动挑选可用镜像
@@ -1459,22 +1472,6 @@ class BaiduNetdiskPlugin(Star):
             yield event.plain_result(self._login_menu())
             return
 
-        # 以下命令都需要 BaiduPCS-Go.exe；登录类指令在 exe 缺失/损坏时自动下载
-        if not _ensure_bpcs_exe():
-            if parts[0] != "login":
-                yield event.plain_result(
-                    f"❌ {_BPCS_EXE_NAME} 缺失或损坏，暂时无法执行该命令；"
-                    f"{'可用 /pan pcs 下载修复' if self._is_plugin_admin(event) else '请联系管理员处理'}"
-                )
-                return
-            yield event.plain_result("⏳ BaiduPCS-Go 不存在或不可用，正在自动下载（GitHub 官方 release 优先，直连失败时自动挑选可用加速镜像）...")
-            if not await asyncio.to_thread(_auto_download_bpcs, self._allow_insecure_tls()):
-                yield event.plain_result(
-                    f"❌ BaiduPCS-Go 自动下载失败：{state.auto_dl_last_error or '未知原因'}。"
-                    f"请稍后重试{'（或用 /pan pcs 手动下载）' if self._is_plugin_admin(event) else '，或联系管理员处理'}"
-                )
-                return
-
         if parts[0] == "look":
             cached_tree = self._cache_get(uid)["tree"]
             if cached_tree:
@@ -1489,6 +1486,12 @@ class BaiduNetdiskPlugin(Star):
 
         # 与上面的权限门保持同样的大小写处理，否则 /pan LOGIN 会绕过分发被当成分享链接解析
         if parts[0].lower() == "login":
+            if not _ensure_bpcs_exe():
+                yield event.plain_result("⏳ 首次使用，正在自动下载 BaiduPCS-Go（仅需一次，之后直接可用）...")
+                install_err = await self._ensure_bpcs_ready()
+                if install_err:
+                    yield event.plain_result(install_err)
+                    return
             async for r in self._login_dispatch(event, parts):
                 yield r
             return
@@ -1501,6 +1504,12 @@ class BaiduNetdiskPlugin(Star):
             one_shot_surl, _ = parse_share_link(rest)
             if one_shot_surl:
                 one_shot_surl, one_shot_pwd = self._normalize_link(rest, "")
+                if not _ensure_bpcs_exe():
+                    yield event.plain_result("⏳ 首次使用下载功能，正在自动下载 BaiduPCS-Go（仅需一次，之后直接可用）...")
+                    install_err = await self._ensure_bpcs_ready()
+                    if install_err:
+                        yield event.plain_result(install_err)
+                        return
                 dl_key = f"{uid}:down:all:{one_shot_surl}"
                 if dl_key in self._active_downloads or dl_key in self._pending_jobs:
                     yield event.plain_result(_MSG_BUSY)
@@ -1540,6 +1549,12 @@ class BaiduNetdiskPlugin(Star):
             if sel_err:
                 yield event.plain_result(f"❌ {sel_err}")
                 return
+            if not _ensure_bpcs_exe():
+                yield event.plain_result("⏳ 首次使用下载功能，正在自动下载 BaiduPCS-Go（仅需一次，之后直接可用）...")
+                install_err = await self._ensure_bpcs_ready()
+                if install_err:
+                    yield event.plain_result(install_err)
+                    return
             # 用解析后的路径做去重键：同一项无论是用序号还是完整路径发起的，都视作同一个下载
             dl_key = f"{uid}:down:{dl_path}"
             logger.info(f"[baidu_netdisk] on_pan down: dl_path={dl_path}, progress_enabled={self._progress_enabled}")
