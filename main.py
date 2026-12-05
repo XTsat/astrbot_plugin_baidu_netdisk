@@ -281,6 +281,11 @@ class BaiduNetdiskPlugin(Star):
             item["incomplete"] = bool(expected > 0 and int(item.get("size") or 0) < expected * 0.995
                                       and not item["active"])
             item["can_resume"] = bool(item["incomplete"] and meta.get("resume"))
+            resume = meta.get("resume") or {}
+            surl = str(resume.get("surl") or "")
+            pwd = str(resume.get("pwd") or "")
+            item["share_url"] = (f"https://pan.baidu.com/s/{surl}"
+                                 + (f"?pwd={pwd}" if pwd else "")) if surl else ""
         tool_ready = _ensure_bpcs_exe()
         login = bool(_init_bpcs()) if tool_ready else False
         account = ""

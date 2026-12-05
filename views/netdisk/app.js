@@ -552,6 +552,11 @@ function renderRecent(files) {
       <div class="file-main">
         <span class="file-name">${escapeHtml(file.name)}${badge}</span>
         <span class="file-path" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>
+        ${file.share_url ? `<span class="file-link" title="${escapeHtml(file.share_url)}">
+          <span class="file-link-text">${escapeHtml(file.share_url)}</span>
+          <button class="icon-btn" type="button" data-act="copy_link"
+            data-url="${escapeHtml(file.share_url)}">复制链接</button>
+        </span>` : ""}
       </div>
       <span class="file-size">${escapeHtml(formatSize(file.size))}</span>
       <span class="file-time">${escapeHtml(formatTime(file.mtime))}</span>
@@ -725,12 +730,42 @@ async function handleCloudAction(button) {
   }
 }
 
+async function copyToClipboard(text) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("已复制分享链接");
+    return;
+  } catch {
+    // 沙箱/旧浏览器可能没有 clipboard 权限：退回选中复制
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  toast(ok ? "已复制分享链接" : "复制失败，请手动选中链接复制");
+}
+
 async function handleLocalAction(button) {
   const act = button.dataset.act || "";
   const path = button.dataset.path || "";
   const name = button.dataset.name || "";
   if (act === "resume_download") {
     await runAction("resume_download", { path });
+    return;
+  }
+  if (act === "copy_link") {
+    await copyToClipboard(button.dataset.url || "");
     return;
   }
   if (act === "local_rename") {
