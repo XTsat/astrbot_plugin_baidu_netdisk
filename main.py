@@ -581,10 +581,13 @@ class BaiduNetdiskPlugin(Star):
             kind = str(resume.get("kind") or "")
             if kind == "cloud":
                 err = self._start_view_download(str(resume.get("path") or ""))
-            elif kind == "share":
+            elif kind in ("share", "chat"):
+                path = str(resume.get("path") or "")
+                if not path:
+                    return error_response("整包分享请在聊天里用 /pan resume 继续")
                 err = self._start_view_share_item_download(
                     str(resume.get("surl") or ""), str(resume.get("pwd") or ""),
-                    str(resume.get("path") or ""), int(meta.get("expected") or 0))
+                    path, int(meta.get("expected") or 0))
             else:
                 return error_response("这个文件没有可用的续下信息，请在聊天里重新发起下载")
             if err:
@@ -1353,6 +1356,28 @@ class BaiduNetdiskPlugin(Star):
             files = [f for f in files if _path_in_bucket(os.path.dirname(f["path"]), bucket)]
         return files
 
+    def _resume_candidates(self, uid: str, admin: bool, limit: int = 20) -> list[dict]:
+        """未完成的本地文件（实际大小小于下载前登记的云端大小）。"""
+        out = []
+        for item in self._local_files_for_user(uid, admin, limit):
+            meta = _expected_lookup(str(item.get("path") or ""))
+            expected = int(meta.get("expected") or 0)
+            if expected > 0 and int(item.get("size") or 0) < expected * 0.995:
+                out.append({"file": item, "meta": meta})
+        return out
+
+    def _render_resume_list(self, items: list[dict], admin: bool) -> str:
+        if not items:
+            return "📭 没有检测到未完成的下载。"
+        lines = ["📥 未完成的下载（用 /pan resume <序号> 继续）："]
+        for idx, entry in enumerate(items, 1):
+            item = entry["file"]
+            meta = entry.get("meta") or {}
+            expected = int(meta.get("expected") or 0)
+            lines.append(f"{idx}. {item['name']}  （{_format_size(str(item.get('size') or 0))}"
+                         f" / {_format_size(str(expected))}）")
+        return "\n".join(lines)
+
     def _render_local_files(self, files: list[dict], admin: bool) -> str:
         if not files:
             return "📭 本地还没有可重发的文件。"
@@ -2079,7 +2104,8 @@ class BaiduNetdiskPlugin(Star):
                 prog_q = queue.Queue()
                 dl_future = guard.start(
                     download_from_cloud, cloud_target, self._get_max_mb(), prog_q,
-                    self._cloud_dir_for(uid), _user_bucket(uid))
+                    self._cloud_dir_for(uid), _user_bucket(uid), False, True,
+                    {"kind": "chat", "surl": surl, "pwd": pwd, "path": folder_path, "uid": uid})
                 await self._watch_download_progress(event, dl_future, prog_q, dl_key)
                 dl = await dl_future
                 if "error" in dl:
@@ -2405,6 +2431,7 @@ class BaiduNetdiskPlugin(Star):
                 "/pan status all  管理员查看所有用户的下载 / 转存任务",
                 "/pan send [序号]  重新发送本地最近下载的文件（不带序号查看列表）",
                 "/pan clean local|cloud|all  清理本地 / 网盘临时文件（仅管理员）",
+                "/pan resume [序号]  继续未完成的下载（不带序号查看列表）",
                 "/pan pick <描述>  让模型从目录里按描述挑选并下载，如 /pan pick 下载所有 PDF",
                 "/pan down <序号或路径>  下载文件夹或文件（自动识别类型；也支持直接传链接一键下载）",
                 "💡 目录树每项前面的数字就是序号，可直接 /pan down 3 下载第 3 项",
@@ -2521,6 +2548,42 @@ class BaiduNetdiskPlugin(Star):
         if parts[0].lower() == "send":
             async for result in self._send_local_dispatch(event, parts, uid):
                 yield result
+            return
+
+        if parts[0].lower() == "resume":
+            admin = self._is_plugin_admin(event)
+            candidates = self._resume_candidates(uid, admin)
+            if len(parts) < 2:
+                yield event.plain_result(self._render_resume_list(candidates, admin))
+                return
+            raw = parts[1].strip()
+            if not raw.isdigit():
+                yield event.plain_result("用法: /pan resume [序号]；不带序号先查看未完成列表")
+                return
+            index = int(raw)
+            if index < 1 or index > len(candidates):
+                yield event.plain_result(f"❌ 序号超出范围（当前列表 {len(candidates)} 项）")
+                return
+            meta = candidates[index - 1].get("meta") or {}
+            resume = meta.get("resume") or {}
+            kind = str(resume.get("kind") or "")
+            if kind not in ("chat", "share"):
+                yield event.plain_result("这个文件没有可用的分享来源，无法在聊天里续下；可在视图里点「继续下载」")
+                return
+            surl = str(resume.get("surl") or "")
+            pwd = str(resume.get("pwd") or "")
+            path = str(resume.get("path") or "")
+            if not surl:
+                yield event.plain_result("续下信息不完整，请重新发起下载")
+                return
+            dl_key = f"resume:{uid}:{path or surl}"
+            if dl_key in self._active_downloads or dl_key in self._pending_jobs:
+                yield event.plain_result(_MSG_BUSY)
+                return
+            self._spawn_background_job(
+                self._job_download_and_send(event, uid, dl_key, path, surl, pwd),
+                dl_key, uid, path or "全部文件")
+            yield event.plain_result("✅ 已开始续下，完成后会把文件发到这里")
             return
 
         if parts[0].lower() == "clean":
@@ -2650,7 +2713,9 @@ class BaiduNetdiskPlugin(Star):
                         "本次已排队，前面的任务结束后自动开始...")
                 dl_future = guard.start(
                     download_from_cloud, tr["name"], self._get_max_mb(), prog_q,
-                    self._cloud_dir_for(uid), _user_bucket(uid))
+                    self._cloud_dir_for(uid), _user_bucket(uid), False, True,
+                    {"kind": "chat", "surl": cached["surl"], "pwd": cached["pwd"],
+                     "path": dl_path, "uid": uid})
                 share_url = f"https://pan.baidu.com/s/{cached['surl']}"
                 consumed: dict = {"by_command": False}
 
