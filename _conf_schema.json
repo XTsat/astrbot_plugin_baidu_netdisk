@@ -32,11 +32,14 @@
       "blacklist": {
         "type": "string",
         "description": "用户黑名单",
-        "hint": "填入QQ号，多个用英文逗号隔开。被拉黑的用户不回复。仅 QQ（onebot）模式生效。",
-        "default": "",
-        "condition": {
-          "send_mode": "onebot"
-        }
+        "hint": "填入用户 ID（QQ 号等），多个用逗号或空格分隔；被拉黑的用户不会触发任何下载/工具调用（所有平台按发送者 ID 匹配）",
+        "default": ""
+      },
+      "whitelist": {
+        "type": "string",
+        "description": "用户白名单",
+        "hint": "填入用户 ID，多个用逗号或空格分隔；非空时只有名单内用户可用（插件管理员不受限，黑名单优先）",
+        "default": ""
       },
       "plugin_admins": {
         "type": "string",

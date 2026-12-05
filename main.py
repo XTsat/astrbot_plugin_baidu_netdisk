@@ -144,16 +144,17 @@ class BaiduNetdiskPlugin(Star):
         else:
             logger.warning(f"[baidu_netdisk] ⚠️ {_BPCS_EXE_NAME} 不可用，首次登录时会自动下载，配置将在下载后生效")
 
-        # 解析黑名单
-        bl = str(cfg_get(self.config, "blacklist", "")).strip()
-        self._blacklist = set()
-        if bl:
-            for uid in re.split(r"[,，\s]+", bl):
-                uid = uid.strip()
-                if uid:
-                    self._blacklist.add(uid)
+        # 解析黑名单 / 白名单（按发送者 ID 匹配，所有平台通用）
+        def _parse_ids(key: str) -> set[str]:
+            raw = str(cfg_get(self.config, key, "")).strip()
+            return {part.strip() for part in re.split(r"[,，\s]+", raw) if part.strip()}
+
+        self._blacklist = _parse_ids("blacklist")
+        self._whitelist = _parse_ids("whitelist")
         if self._blacklist:
             logger.info(f"[baidu_netdisk] blacklist: {self._blacklist}")
+        if self._whitelist:
+            logger.info(f"[baidu_netdisk] whitelist: {self._whitelist}")
 
         # 插件管理员：不是机器人管理员也能使用 /pan login、/pan pcs 等管理类命令
         aw = str(cfg_get(self.config, "plugin_admins", "")).strip()
@@ -1474,10 +1475,15 @@ class BaiduNetdiskPlugin(Star):
         return event.get_sender_id() in self._plugin_admins
 
     def _is_blacklisted(self, event: AstrMessageEvent) -> bool:
-        if self._get_send_mode() != "onebot":
-            return False  # 黑名单仅 OneBot 模式生效
-        sid = event.get_sender_id()
-        return sid and sid in self._blacklist
+        """黑名单优先；白名单非空时只允许名单内用户（插件管理员不受白名单限制）。"""
+        sid = str(event.get_sender_id() or "")
+        if not sid:
+            return False
+        if sid in self._blacklist:
+            return True
+        if self._whitelist and sid not in self._whitelist:
+            return not self._is_plugin_admin(event)
+        return False
 
     def _get_max_mb(self) -> int:
         # 0 = 不限制（与 _conf_schema.json 的默认值一致）；official 模式下硬限 200MB（发了也发不了）
