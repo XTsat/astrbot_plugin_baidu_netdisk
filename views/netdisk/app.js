@@ -451,6 +451,7 @@ function renderActive(tasks) {
     const total = Number(task.total) || 0;
     const current = Number(task.current) || 0;
     const speed = Number(task.speed) || 0;
+    const speedReady = Boolean(task.speed_ready) || speed > 0;
     const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
     const active = task.phase === "下载中";
     const speedText = speed > 0 ? ` · ${formatSize(speed)}/s` : "";
@@ -461,13 +462,17 @@ function renderActive(tasks) {
     if (active && total > 0) {
       const speedLine = speed > 0
         ? `<div class="task-speed">${escapeHtml(formatSize(speed))}/s</div>`
-        : `<div class="task-speed is-idle">测速中…</div>`;
+        : (speedReady
+          ? `<div class="task-speed">0 B/s</div>`
+          : `<div class="task-speed is-idle">测速中…</div>`);
       side = `<div class="task-percent">${percent.toFixed(1)}%</div>
          <div class="task-size">${escapeHtml(formatSize(current))} / ${escapeHtml(formatSize(total))}</div>${speedLine}`;
     } else if (active && current > 0) {
       const speedLine = speed > 0
         ? `<div class="task-speed">${escapeHtml(formatSize(speed))}/s</div>`
-        : `<div class="task-speed is-idle">测速中…</div>`;
+        : (speedReady
+          ? `<div class="task-speed">0 B/s</div>`
+          : `<div class="task-speed is-idle">测速中…</div>`);
       side = `<div class="task-percent">${escapeHtml(formatSize(current))}</div>
          <div class="task-size">已下载</div>${speedLine}`;
     }

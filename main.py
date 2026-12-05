@@ -243,6 +243,7 @@ class BaiduNetdiskPlugin(Star):
                 "current": current,
                 "total": total,
                 "speed": round(speed, 1),
+                "speed_ready": "last_speed" in info,
             })
         now = time.monotonic()
         cache = self._view_recent_cache
@@ -1153,9 +1154,12 @@ class BaiduNetdiskPlugin(Star):
         sample = info.get("progress_sample")
         if (isinstance(sample, tuple) and len(sample) == 2 and now - float(sample[0]) >= 1.0
                 and current >= int(sample[1])):
-            speed = (current - int(sample[1])) / (now - float(sample[0]))
+            delta = current - int(sample[1])
+            if delta > 0:
+                speed = delta / (now - float(sample[0]))
+                info["last_speed"] = speed
+            # 这一轮没有增长时保留上一次速度，避免界面在「速度 / 测速中」之间来回闪
             info["progress_sample"] = (now, current)
-            info["last_speed"] = speed
         elif not isinstance(sample, tuple):
             info["progress_sample"] = (now, current)
         return current, total, speed
