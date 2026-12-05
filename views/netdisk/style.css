@@ -131,6 +131,41 @@ button {
   text-overflow: ellipsis;
 }
 
+.btn-topbar {
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.btn-topbar:hover {
+  border-color: rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+.qr-card {
+  width: min(340px, 100%);
+  text-align: center;
+}
+
+.qr-image {
+  width: 220px;
+  height: 220px;
+  margin: 8px auto 10px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.qr-status {
+  min-height: 20px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .pill--quiet {
   background: rgba(255, 255, 255, 0.12);
 }

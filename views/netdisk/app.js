@@ -18,6 +18,12 @@ const state = {
 const els = {
   loginPill: document.getElementById("login-pill"),
   vipBadge: document.getElementById("vip-badge"),
+  loginBtn: document.getElementById("login-btn"),
+  logoutBtn: document.getElementById("logout-btn"),
+  qrModal: document.getElementById("qr-modal"),
+  qrImage: document.getElementById("qr-image"),
+  qrStatus: document.getElementById("qr-status"),
+  qrClose: document.getElementById("qr-close"),
   toolPill: document.getElementById("tool-pill"),
   activeBadge: document.getElementById("active-badge"),
   stats: document.getElementById("stats"),
@@ -228,6 +234,73 @@ function renderShareItems(data) {
   updateShareSelection();
 }
 
+let qrTimer = null;
+
+function stopQrPolling() {
+  if (qrTimer) clearInterval(qrTimer);
+  qrTimer = null;
+}
+
+function closeQrModal() {
+  stopQrPolling();
+  els.qrModal.hidden = true;
+}
+
+async function pollQrLogin() {
+  try {
+    const status = await apiPost("action", { op: "login_qr_poll" });
+    if (!status) return;
+    if (status.state === "done") {
+      closeQrModal();
+      toast("✅ 百度网盘登录成功");
+      await loadOverview({ silent: true });
+      return;
+    }
+    els.qrStatus.textContent = status.message || "等待扫码…";
+    if (status.state === "expired") stopQrPolling();
+  } catch (error) {
+    toast(`登录状态查询失败：${error instanceof Error ? error.message : String(error)}`);
+    stopQrPolling();
+  }
+}
+
+async function startQrLogin() {
+  els.qrModal.hidden = false;
+  els.qrImage.hidden = true;
+  els.qrStatus.textContent = "正在获取二维码…";
+  stopQrPolling();
+  try {
+    const result = await apiPost("action", { op: "login_qr" });
+    if (result && result.logged_in) {
+      closeQrModal();
+      toast("百度网盘已登录");
+      await loadOverview({ silent: true });
+      return;
+    }
+    if (result && result.qr) {
+      els.qrImage.src = result.qr;
+      els.qrImage.hidden = false;
+      els.qrStatus.textContent = result.message || "请用百度网盘 APP 扫码登录";
+      qrTimer = setInterval(pollQrLogin, 2000);
+      return;
+    }
+    els.qrStatus.textContent = (result && result.message) || "二维码生成失败，请重试";
+  } catch (error) {
+    els.qrStatus.textContent = `获取二维码失败：${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+async function logoutAccount() {
+  if (!(await confirmAction("退出登录", "确定退出当前百度网盘账号？\n退出后所有人都会暂时无法下载，直到重新登录。", "退出"))) return;
+  try {
+    const result = await apiPost("action", { op: "login_logout" });
+    toast((result && result.message) || "已退出登录");
+    await loadOverview({ silent: true });
+  } catch (error) {
+    toast(`退出失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function submitShareParse() {
   const link = els.shareLink.value.trim();
   const pwd = els.sharePwd.value.trim();
@@ -323,6 +396,9 @@ function renderHeader(data) {
   els.vipBadge.hidden = !isVip;
   els.vipBadge.textContent = isSvip ? "SVIP" : "VIP";
   els.vipBadge.classList.toggle("is-svip", isSvip);
+
+  els.loginBtn.hidden = Boolean(data.login);
+  els.logoutBtn.hidden = !data.login;
 
   els.toolPill.textContent = data.tool_ready ? "工具就绪" : "工具未安装";
   els.toolPill.classList.toggle("is-off", !data.tool_ready);
@@ -624,6 +700,12 @@ function bindEvents() {
   });
 
   document.getElementById("refresh-downloads").addEventListener("click", () => loadOverview());
+  els.loginBtn.addEventListener("click", startQrLogin);
+  els.logoutBtn.addEventListener("click", logoutAccount);
+  els.qrClose.addEventListener("click", closeQrModal);
+  els.qrModal.addEventListener("click", (event) => {
+    if (event.target === els.qrModal) closeQrModal();
+  });
   els.shareParse.addEventListener("click", submitShareParse);
   els.shareDownload.addEventListener("click", submitShareDownload);
   els.shareList.addEventListener("change", updateShareSelection);

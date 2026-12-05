@@ -23,6 +23,8 @@
         <div class="topbar-status">
           <span class="pill" id="login-pill"><span class="dot"></span><span class="pill-text">连接中…</span><span class="vip-badge" id="vip-badge" hidden></span></span>
           <span class="pill pill--quiet" id="tool-pill">工具状态…</span>
+          <button class="btn btn-topbar" type="button" id="login-btn" hidden>登录</button>
+          <button class="btn btn-topbar" type="button" id="logout-btn" hidden>退出登录</button>
         </div>
       </header>
 
@@ -139,6 +141,17 @@
           <div class="modal-actions">
             <button class="btn" type="button" id="modal-cancel">取消</button>
             <button class="btn btn-primary" type="button" id="modal-ok">确定</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal" id="qr-modal" hidden>
+        <div class="modal-card qr-card" role="dialog" aria-modal="true" aria-labelledby="qr-title">
+          <h3 id="qr-title">扫码登录百度网盘</h3>
+          <img class="qr-image" id="qr-image" alt="百度网盘登录二维码" hidden />
+          <p class="qr-status" id="qr-status">正在获取二维码…</p>
+          <div class="modal-actions">
+            <button class="btn" type="button" id="qr-close">关闭</button>
           </div>
         </div>
       </div>

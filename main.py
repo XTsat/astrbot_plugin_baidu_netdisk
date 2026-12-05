@@ -5,6 +5,7 @@ then send via AstrBot's platform adapters.
 """
 
 import asyncio
+import base64
 import json as _json
 import os
 import queue
@@ -119,6 +120,10 @@ class BaiduNetdiskPlugin(Star):
         self._view_last_error: str = ""
         # 会员状态缓存：(monotonic, data)，避免每次页面轮询都请求百度接口
         self._view_vip_cache: tuple[float, dict] | None = None
+        # 视图扫码登录：捕获 _qrlogin_flow 的消息与二维码文件
+        self._view_qr_event: object | None = None
+        self._view_qr_running: bool = False
+        self._view_qr_started: float = 0.0
         # 用户级串行锁：同一用户的两个下载任务不能同时跑（共用同一个转存目录，
         # 并发时会把对方的文件算进本次结果、也会互相踩转存目录）
         self._user_locks = {}
@@ -461,6 +466,68 @@ class BaiduNetdiskPlugin(Star):
             logger.error(f"[baidu_netdisk] ❌ 视图分享项下载任务异常: {e}")
             self._view_last_error = f"分享项下载任务异常：{e}"
 
+    async def _job_view_qr_login(self, capture: object) -> None:
+        """后台跑现有扫码登录流程，把消息收进 capture，供视图轮询显示。"""
+        try:
+            async for _ in self._qrlogin_flow(capture):
+                pass
+        except Exception as e:
+            logger.error(f"[baidu_netdisk] ❌ 视图扫码登录异常: {e}")
+            capture.messages.append(f"❌ 扫码登录异常：{e}")
+        finally:
+            self._view_qr_running = False
+
+    async def _view_login_qr_start(self) -> object:
+        if _init_bpcs():
+            return json_response({"ok": True, "logged_in": True})
+        if not self._view_qr_running:
+            class _Capture:
+                def __init__(self) -> None:
+                    self.messages: list[str] = []
+                    self.qr_ready = False
+
+                def plain_result(self, text: object) -> object:
+                    self.messages.append(str(text))
+                    return text
+
+                def chain_result(self, chain: object) -> object:
+                    self.qr_ready = True
+                    return chain
+
+            capture = _Capture()
+            self._view_qr_event = capture
+            self._view_qr_running = True
+            self._view_qr_started = time.time()
+            self._spawn_background_job(self._job_view_qr_login(capture))
+        qr_path = os.path.join(PLUGIN_DATA_DIR, "qr_login.png")
+        for _ in range(60):
+            if os.path.exists(qr_path) and os.path.getmtime(qr_path) >= self._view_qr_started - 2:
+                break
+            await asyncio.sleep(0.1)
+        if not os.path.exists(qr_path):
+            capture = self._view_qr_event
+            last = capture.messages[-1] if capture is not None and getattr(capture, "messages", None) else ""
+            return error_response(last or "二维码生成失败，请稍后重试")
+        try:
+            with open(qr_path, "rb") as f:
+                encoded = base64.b64encode(f.read()).decode("ascii")
+        except OSError as e:
+            return error_response(f"读取二维码失败：{e}")
+        return json_response({"ok": True, "qr": f"data:image/png;base64,{encoded}",
+                              "message": "请用百度网盘 APP 扫码登录（3 分钟内有效）"})
+
+    async def _view_login_qr_poll(self) -> object:
+        if _init_bpcs():
+            return json_response({"state": "done"})
+        capture = self._view_qr_event
+        messages = list(getattr(capture, "messages", []) or []) if capture is not None else []
+        last = messages[-1] if messages else ""
+        if any("已扫码" in item for item in messages):
+            return json_response({"state": "scanned", "message": last or "已扫码，请在手机上确认"})
+        if self._view_qr_running:
+            return json_response({"state": "waiting", "message": last or "等待扫码…"})
+        return json_response({"state": "expired", "message": last or "二维码已失效，请重新获取"})
+
     async def api_view_action(self) -> object:
         """视图写操作：网盘下载 / 删除 / 重命名 / 新建文件夹，以及本地文件删除 / 重命名。"""
         if request is None:
@@ -474,6 +541,19 @@ class BaiduNetdiskPlugin(Star):
         op = str(body.get("op") or "").strip().lower()
         raw_path = body.get("path") or "/"
         name = self._clean_view_name(body.get("name"))
+
+        if op == "login_qr":
+            return await self._view_login_qr_start()
+        if op == "login_qr_poll":
+            return await self._view_login_qr_poll()
+        if op == "login_logout":
+            if not _init_bpcs():
+                return json_response({"ok": True, "message": "当前未登录"})
+            result = await asyncio.to_thread(logout_bpcs)
+            if "error" in result:
+                return error_response(str(result["error"]))
+            self._view_vip_cache = None
+            return json_response({"ok": True, "message": "已退出登录"})
 
         if op == "share_parse":
             self._view_last_error = ""
