@@ -13,6 +13,10 @@ const state = {
   overview: null,
   cloud: null,
   cloudError: "",
+  cloudFilter: "",
+  cloudSort: "name",
+  recentFilter: "",
+  shareSizes: new Map(),
   settingsPane: null,
   timer: null,
   toastTimer: null,
@@ -52,6 +56,9 @@ const els = {
   shareSelectNone: document.getElementById("share-select-none"),
   shareSelected: document.getElementById("share-selected"),
   shareDownload: document.getElementById("share-download"),
+  cloudSearch: document.getElementById("cloud-search"),
+  cloudSort: document.getElementById("cloud-sort"),
+  recentSearch: document.getElementById("recent-search"),
   toast: document.getElementById("toast"),
   viewError: document.getElementById("view-error"),
   modal: document.getElementById("modal"),
@@ -214,7 +221,10 @@ async function runAction(op, payload) {
 function updateShareSelection() {
   const boxes = Array.from(els.shareList.querySelectorAll("input[type=checkbox]"));
   const picked = boxes.filter((box) => box.checked);
-  els.shareSelected.textContent = `已选 ${picked.length} 项`;
+  const bytes = picked.reduce((sum, box) => sum + (state.shareSizes.get(box.value) || 0), 0);
+  els.shareSelected.textContent = picked.length
+    ? `已选 ${picked.length} 项 · 合计 ${formatSize(bytes)}`
+    : "已选 0 项";
   els.shareDownload.disabled = picked.length === 0;
 }
 
@@ -230,14 +240,19 @@ function renderShareItems(data) {
     return;
   }
   const childCount = new Map();
+  const sizes = new Map();
   for (const item of items) {
+    const bytes = item.is_dir ? 0 : (Number(item.size) || 0);
+    sizes.set(item.path, bytes);
     let idx = item.path.lastIndexOf("/");
     while (idx > 0) {
       const parent = item.path.slice(0, idx);
       childCount.set(parent, (childCount.get(parent) || 0) + 1);
+      sizes.set(parent, (sizes.get(parent) || 0) + bytes);
       idx = parent.lastIndexOf("/");
     }
   }
+  state.shareSizes = sizes;
   els.shareList.innerHTML = items.map((item) => {
     const depth = Math.max(0, item.path.replace(/^\/+/, "").split("/").length - 1);
     const size = item.is_dir
@@ -545,12 +560,22 @@ function renderActive(tasks) {
 }
 
 function renderRecent(files) {
-  els.recentHint.textContent = files.length ? "最近 50 个文件" : "";
+  const keyword = state.recentFilter.trim().toLowerCase();
+  const shown = keyword
+    ? files.filter((file) => `${file.name || ""} ${file.path || ""}`.toLowerCase().includes(keyword))
+    : files;
+  els.recentHint.textContent = keyword
+    ? `${shown.length} / ${files.length} 个文件`
+    : (files.length ? "最近 50 个文件" : "");
   if (!files.length) {
     els.recentList.innerHTML = emptyState("📄", "还没有下载记录", "下载完成的文件会出现在这里。");
     return;
   }
-  els.recentList.innerHTML = `<div class="file-list">${files.map((file) => {
+  if (!shown.length) {
+    els.recentList.innerHTML = emptyState("🔍", "没有匹配的文件", `最近下载里没有包含「${keyword}」的文件。`);
+    return;
+  }
+  els.recentList.innerHTML = `<div class="file-list">${shown.map((file) => {
     const incomplete = Boolean(file.incomplete || file.partial);
     const badge = file.active
       ? `<span class="file-badge is-active">下载中</span>`
@@ -638,18 +663,42 @@ function renderCrumbs(path) {
   els.crumbs.innerHTML = crumbs.join("");
 }
 
+function filterCloudItems(items) {
+  const keyword = state.cloudFilter.trim().toLowerCase();
+  if (!keyword) return items;
+  return items.filter((item) => String(item.name || "").toLowerCase().includes(keyword));
+}
+
+function sortCloudItems(items) {
+  const sorted = items.slice();
+  sorted.sort((a, b) => {
+    // 文件夹始终排在文件前面：排序只在同类之间比较
+    if (Boolean(a.is_dir) !== Boolean(b.is_dir)) return a.is_dir ? -1 : 1;
+    if (state.cloudSort === "time") return (Number(b.mtime) || 0) - (Number(a.mtime) || 0);
+    if (state.cloudSort === "size") return (Number(b.size) || 0) - (Number(a.size) || 0);
+    return String(a.name || "").localeCompare(String(b.name || ""), "zh-Hans-CN");
+  });
+  return sorted;
+}
+
 function renderCloud() {
   if (!state.cloud) {
     renderCloudError(state.cloudError || "暂时无法读取网盘目录");
     return;
   }
   const path = state.cloud.path || "/";
-  const items = state.cloud.items || [];
+  const all = state.cloud.items || [];
+  const items = sortCloudItems(filterCloudItems(all));
   renderCrumbs(path);
   els.cloudUp.disabled = path === "/";
   els.cloudUp.dataset.path = path;
-  if (!items.length) {
+  if (!all.length) {
     els.cloudList.innerHTML = emptyState("📂", "这个目录是空的", "换一个目录看看，或在聊天里把文件转存到网盘。");
+    return;
+  }
+  if (!items.length) {
+    els.cloudList.innerHTML = emptyState("🔍", "没有匹配的内容",
+      `当前目录里没有包含「${state.cloudFilter.trim()}」的文件或文件夹。`);
     return;
   }
   const rows = items.map((item) => {
@@ -856,6 +905,18 @@ function bindEvents() {
         submitShareParse();
       }
     });
+  });
+  els.cloudSearch.addEventListener("input", () => {
+    state.cloudFilter = els.cloudSearch.value || "";
+    renderCloud();
+  });
+  els.cloudSort.addEventListener("change", () => {
+    state.cloudSort = els.cloudSort.value || "name";
+    renderCloud();
+  });
+  els.recentSearch.addEventListener("input", () => {
+    state.recentFilter = els.recentSearch.value || "";
+    if (state.overview) renderRecent(state.overview.recent || []);
   });
   document.getElementById("cloud-refresh").addEventListener("click", () => loadCloud(state.path));
   els.cloudMkdir.addEventListener("click", async () => {

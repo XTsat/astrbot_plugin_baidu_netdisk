@@ -1277,6 +1277,16 @@ button.file-row {
   box-shadow: 0 0 0 3px var(--brand-soft);
 }
 
+.text-input--search {
+  flex: 0 1 200px;
+  min-width: 120px;
+  padding: 6px 10px;
+}
+
+.select-input--sort {
+  flex: 0 0 auto;
+}
+
 .settings-shell {
   /* 不再限宽：与「下载任务 / 我的网盘」两个标签页一样铺满内容区，右侧不留空 */
   display: grid;

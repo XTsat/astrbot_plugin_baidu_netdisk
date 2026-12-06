@@ -115,6 +115,8 @@
             <section class="card">
               <div class="card-head">
                 <h2>最近下载</h2>
+                <input class="text-input text-input--search" id="recent-search" type="search"
+                  autocomplete="off" placeholder="按文件名或路径过滤" aria-label="过滤最近下载" />
                 <span class="card-hint" id="recent-hint"></span>
               </div>
               <div id="recent-list"></div>
@@ -128,6 +130,13 @@
                 <p class="page-sub">浏览与管理当前登录账号的网盘文件</p>
               </div>
               <div class="page-actions">
+                <input class="text-input text-input--search" id="cloud-search" type="search"
+                  autocomplete="off" placeholder="在当前目录里搜索" aria-label="在当前目录里搜索" />
+                <select class="select-input select-input--sort" id="cloud-sort" aria-label="排序方式">
+                  <option value="name">按名称</option>
+                  <option value="time">按修改时间</option>
+                  <option value="size">按大小</option>
+                </select>
                 <button class="btn btn-ghost" type="button" id="cloud-mkdir">新建文件夹</button>
                 <button class="btn btn-ghost" type="button" id="cloud-up">上一级</button>
                 <button class="btn btn-ghost" type="button" id="cloud-refresh">刷新</button>
