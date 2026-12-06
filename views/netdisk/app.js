@@ -1,5 +1,7 @@
 /* 百度网盘视图：通过 AstrBot bridge 读取插件后端数据。 */
 
+import { createSettingsPane } from "./settings.js";
+
 const BRIDGE_WAIT_ATTEMPTS = 20;
 const BRIDGE_WAIT_INTERVAL_MS = 100;
 const POLL_INTERVAL_MS = 2000;
@@ -11,6 +13,7 @@ const state = {
   overview: null,
   cloud: null,
   cloudError: "",
+  settingsPane: null,
   timer: null,
   toastTimer: null,
 };
@@ -720,13 +723,18 @@ function setTab(tab) {
   document.querySelectorAll(".nav-item").forEach((item) => {
     item.classList.toggle("is-active", item.dataset.tab === tab);
   });
-  document.getElementById("pane-downloads").hidden = tab !== "downloads";
-  document.getElementById("pane-cloud").hidden = tab !== "cloud";
+  ["downloads", "cloud", "settings"].forEach((name) => {
+    const pane = document.getElementById(`pane-${name}`);
+    if (pane) pane.hidden = name !== tab;
+  });
   if (tab === "downloads") {
     loadOverview({ silent: true });
-  } else {
+  } else if (tab === "cloud") {
     // 每次切到「我的网盘」都刷新一次；已有数据时静默刷新，不打断浏览
     loadCloud(state.path, { silent: Boolean(state.cloud) });
+  } else if (state.settingsPane) {
+    // 设置页每次进入都重新读一遍：可能在别的标签页改过配置
+    state.settingsPane.load({ silent: Boolean(state.settingsPane) });
   }
 }
 
@@ -920,6 +928,7 @@ async function main() {
   const bridge = await waitForBridge();
   state.bridge = bridge;
   await bridge.ready();
+  state.settingsPane = createSettingsPane({ apiGet, apiPost, toast, escapeHtml, formatSize, emptyState });
   bindEvents();
   els.activeList.innerHTML = `<div class="pane-loading" aria-label="加载中"><span class="spinner"></span></div>`;
   await loadOverview();

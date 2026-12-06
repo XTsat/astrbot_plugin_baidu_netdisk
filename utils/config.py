@@ -66,6 +66,21 @@ def cfg_get(config: dict, key: str, default: object = None) -> object:
     return config.get(key, default)
 
 
+def cfg_set(config: dict, key: str, value: object) -> None:
+    """写配置：按 schema 分组写成嵌套结构（与 WebUI 保存的形态一致）。
+
+    设置页保存走这里，而不是直接 `config[key] = value`：分组 schema 下扁平 key
+    不会被 WebUI 读取，写扁平等于改了看不见的地方。"""
+    group_id = _group_map().get(key)
+    if not group_id:
+        config[key] = value
+        return
+    node = config.get(group_id)
+    if not isinstance(node, dict):
+        node = {}
+        config[group_id] = node
+    node[key] = value
+
 def migrate_flat_config(config: dict) -> list[str]:
     """把旧版扁平 key 搬进分组结构，返回被搬迁的配置项 key 列表。
 

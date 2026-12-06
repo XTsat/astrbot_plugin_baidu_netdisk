@@ -37,13 +37,14 @@ except ImportError:  # 旧版 AstrBot 没有插件 Web API：视图不会注册�
 
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
 from .core.download import DownloadControl, _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
+from .core.settings import RESTART_KEYS, coerce_setting, mask_secret, settings_field_map, settings_groups
 from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_quota, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
-from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, _ZIP_MAX_MB_DEFAULT
+from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _VIEW_ACCOUNT_TTL_SECONDS, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, VIEW_TEMP_CLEANUP_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
-from .utils.config import cfg_get, migrate_flat_config
+from .utils.config import cfg_get, cfg_set, migrate_flat_config
 from .utils.bpcs import _first_bpcs_user, _init_bpcs, _load_bpcs_config, login_bduss_bpcs, login_bpcs, login_cookies_bpcs, logout_bpcs, _run_bpcs
-from .utils.fs import _cleanup_local_dir, _cloud_dirs_drop, _cloud_dirs_load, _cloud_dirs_record, _expected_lookup, _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _usage_add, _usage_get, _usage_reset, _user_bucket
+from .utils.fs import _cleanup_local_dir, _cloud_dirs_drop, _cloud_dirs_load, _cloud_dirs_record, _expected_lookup, _is_inside_download_dir, _notice_queue, _notice_take, _path_in_bucket, _recent_files, _schedule_local_cleanup, _start_daily_worker, _usage_add, _usage_get, _usage_reset, _usage_today, _user_bucket
 from .utils.github import _auto_download_bpcs, _digest_note, _download_github_exe, _ensure_bpcs_exe, _set_github_proxy
 from .utils.link import parse_share_link
 from .utils.size import _format_size
@@ -56,6 +57,11 @@ except ImportError:  # 兼容旧版 AstrBot
 
 class _QuotaExceededError(Exception):
     """用户当日下载配额用尽（次数或流量）。"""
+
+
+def _parse_user_ids(raw: object) -> set[str]:
+    """把「逗号 / 空格 / 中文逗号」分隔的 ID 串解析成集合（黑名单、白名单、插件管理员共用）。"""
+    return {part.strip() for part in re.split(r"[,，\s]+", str(raw or "").strip()) if part.strip()}
 
 
 @register(
@@ -84,35 +90,6 @@ class BaiduNetdiskPlugin(Star):
         except Exception as e:
             logger.warning(f"[baidu_netdisk] ⚠️ 配置迁移失败（{e}），继续按兼容模式读取")
 
-        custom_dir = str(cfg_get(self.config, "download_dir", "")).strip()
-        if custom_dir:
-            state.download_dir = os.path.abspath(custom_dir)
-        else:
-            state.download_dir = os.path.join(PLUGIN_DATA_DIR, "downloads")
-        try:
-            os.makedirs(state.download_dir, exist_ok=True)
-        except Exception as e:
-            logger.warning(f"[baidu_netdisk] ⚠️ 配置的 download_dir ({state.download_dir}) 不可用 ({e})，回退到默认路径")
-            state.download_dir = os.path.join(PLUGIN_DATA_DIR, "downloads")
-            os.makedirs(state.download_dir, exist_ok=True)
-        logger.info(f"[baidu_netdisk] download dir: {state.download_dir}")
-
-        cloud_dir = str(cfg_get(self.config, "cloud_save_dir", "")).strip()
-        if cloud_dir:
-            state.cloud_save_dir = cloud_dir.rstrip("/")
-        else:
-            state.cloud_save_dir = DEFAULT_CLOUD_SAVE_DIR
-        logger.info(f"[baidu_netdisk] cloud save dir: {state.cloud_save_dir}")
-
-        # 用户隔离子目录命名：默认哈希（网盘目录里看不到 QQ 号），raw 直接用发送者 ID（便于核查）
-        user_dir_mode = str(cfg_get(self.config, "user_dir_mode", DEFAULT_USER_DIR_MODE) or "").strip().lower()
-        if user_dir_mode not in USER_DIR_MODES:
-            if user_dir_mode:
-                logger.warning(f"[baidu_netdisk] ⚠️ 非法的 user_dir_mode ({user_dir_mode})，回退默认 {DEFAULT_USER_DIR_MODE}")
-            user_dir_mode = DEFAULT_USER_DIR_MODE
-        state.user_dir_mode = user_dir_mode
-        logger.info(f"[baidu_netdisk] user dir mode: {state.user_dir_mode}")
-
         # 分享缓存：按用户分桶，谁看谁的链接互不覆盖（多人查看不同链接时不会串台）
         self._share_cache = {}
         # 下载去重锁：dl_key -> 发起用户，同时用于判断「该用户是否有下载进行中」
@@ -129,6 +106,8 @@ class BaiduNetdiskPlugin(Star):
         self._view_vip_cache: tuple[float, dict] | None = None
         # 网盘容量缓存：(monotonic, data)
         self._view_quota_cache: tuple[float, dict] | None = None
+        # 登录态 / 账号 / 会员 / 容量的合并缓存：(monotonic, data)，页面 2 秒一轮询
+        self._view_account_cache: tuple[float, dict] | None = None
         # 视图扫码登录：捕获 _qrlogin_flow 的消息与二维码文件
         self._view_qr_event: object | None = None
         self._view_qr_running: bool = False
@@ -145,64 +124,8 @@ class BaiduNetdiskPlugin(Star):
         # 否则缓存被换掉，后台任务只能回「链接已切换」，用户先看到「已开始」再看到失败
         self._switch_claims: set[str] = set()
 
-        # 设置 BaiduPCS-Go 下载目录（exe 可用时才设置）
-        if _ensure_bpcs_exe():
-            _run_bpcs(["config", "set", "-savedir", state.download_dir], timeout=15)
-        else:
-            logger.warning(f"[baidu_netdisk] ⚠️ {_BPCS_EXE_NAME} 不可用，首次登录时会自动下载，配置将在下载后生效")
-
-        # 解析黑名单 / 白名单（按发送者 ID 匹配，所有平台通用）
-        def _parse_ids(key: str) -> set[str]:
-            raw = str(cfg_get(self.config, key, "")).strip()
-            return {part.strip() for part in re.split(r"[,，\s]+", raw) if part.strip()}
-
-        self._blacklist = _parse_ids("blacklist")
-        self._whitelist = _parse_ids("whitelist")
-        if self._blacklist:
-            logger.info(f"[baidu_netdisk] blacklist: {self._blacklist}")
-        if self._whitelist:
-            logger.info(f"[baidu_netdisk] whitelist: {self._whitelist}")
-        # 每用户每日配额：0 = 不限制
-        self._user_daily_limit = _config_int(self.config, "user_daily_limit", 0, minimum=0)
-        self._user_daily_mb = _config_int(self.config, "user_daily_mb", 0, minimum=0)
-        view_cleanup = str(cfg_get(self.config, "view_temp_cleanup_mode", "after") or "after").strip().lower()
-        self._view_temp_cleanup_mode = view_cleanup if view_cleanup in ("after", "scheduled", "keep") else "after"
-
-        # 插件管理员：不是机器人管理员也能使用 /pan login、/pan pcs 等管理类命令
-        aw = str(cfg_get(self.config, "plugin_admins", "")).strip()
-        self._plugin_admins = set()
-        if aw:
-            for uid in re.split(r"[,，\s]+", aw):
-                uid = uid.strip()
-                if uid:
-                    self._plugin_admins.add(uid)
-        if self._plugin_admins:
-            logger.info(f"[baidu_netdisk] plugin admins: {self._plugin_admins}")
-
-        # 读取下载后自动删除网盘文件开关
-        state.auto_delete_cloud = _config_bool(self.config, "auto_delete_cloud", True)
-        logger.info(f"[baidu_netdisk] auto_delete_cloud: {state.auto_delete_cloud}")
-
-        # 进度显示配置
-        self._progress_enabled = _config_bool(self.config, "progress_enabled", False)
-        self._progress_interval = _config_int(self.config, "progress_interval", 30, minimum=1)
-        if self._progress_enabled:
-            logger.info(f"[baidu_netdisk] progress reporting enabled, interval={self._progress_interval}s")
-
-        # 下载超时（秒），-1 = 不超时
-        state.download_timeout_seconds = _config_int(self.config, "timeout_seconds", -1, minimum=-1)
-        logger.info(f"[baidu_netdisk] download timeout: {state.download_timeout_seconds}s")
-
-        # 读取每天定时清理本地文件的小时数（-1 = 关闭，0-23 = 触发小时）
-        cleanup_hour = _config_int(self.config, "local_cleanup_hour", 3, minimum=-1, maximum=23)
-        state.local_cleanup_hour = cleanup_hour
-        _schedule_local_cleanup(cleanup_hour)
-
-        # 清理策略：发送后删除本地、每天清理网盘临时目录
-        self._cleanup_after_send = _config_bool(self.config, "cleanup_after_send", False)
-        self._cloud_cleanup_days = _config_int(self.config, "cloud_cleanup_days", 7, minimum=1)
-        cloud_cleanup_hour = _config_int(self.config, "cloud_cleanup_hour", -1, minimum=-1, maximum=23)
-        self._schedule_cloud_cleanup(cloud_cleanup_hour, self._cloud_cleanup_days)
+        # 目录、名单、配额、清理策略等全部配置派生值：集中在一处套用（设置页保存后也走它）
+        self._apply_runtime_config()
 
         self._register_view_apis()
 
@@ -212,6 +135,127 @@ class BaiduNetdiskPlugin(Star):
         bduss_val = str(cfg_get(self.config, "bduuss", "")).strip()
         if bduss_val:
             threading.Thread(target=self._auto_login_bduss, args=(bduss_val,), daemon=True).start()
+
+    # ---- 运行时配置 ----
+
+    def _apply_runtime_config(self, changed: set[str] | None = None) -> list[str]:
+        """把当前配置套用到运行中的实例：启动与设置页保存后共用这一处。
+
+        `changed` 是本次改动的配置项（启动时为 None）；返回仍需重载插件才生效的 key。
+        每条配置项只在这里读一次，别处一律读 self._xxx / state.xxx，避免同一个值
+        在两处各自解析、改了一处另一处还是旧的。"""
+        needs_reload = sorted({key for key in (changed or ()) if key in RESTART_KEYS})
+
+        # 1) 下载目录：有任务在跑时不让改，否则进行中的下载会落到旧目录
+        target = self._resolve_download_dir()
+        dir_changed = bool(target) and target != (state.download_dir or "")
+        if dir_changed and "download_dir" in (changed or ()) and self._active_downloads:
+            logger.warning("[baidu_netdisk] ⚠️ 有下载任务进行中，下载目录改动推迟到重载插件后生效")
+            needs_reload.append("download_dir")
+        else:
+            if dir_changed:
+                state.download_dir = target
+                self._view_recent_cache = None
+                logger.info(f"[baidu_netdisk] download dir: {state.download_dir}")
+            # 目录变了、或本进程还没同步过（工具是下载完才装好的）就同步一次给下载工具
+            if dir_changed or not getattr(self, "_bpcs_savedir_synced", False):
+                self._bpcs_savedir_synced = self._sync_bpcs_savedir()
+
+        # 2) 网盘转存目录：只影响之后的转存，已存在的隔离目录不动
+        cloud_dir = str(cfg_get(self.config, "cloud_save_dir", "")).strip().rstrip("/")
+        if not cloud_dir:
+            cloud_dir = DEFAULT_CLOUD_SAVE_DIR
+        elif not cloud_dir.startswith("/"):
+            cloud_dir = "/" + cloud_dir
+        if cloud_dir != (state.cloud_save_dir or ""):
+            state.cloud_save_dir = cloud_dir
+            logger.info(f"[baidu_netdisk] cloud save dir: {state.cloud_save_dir}")
+
+        # 3) 用户隔离子目录命名：默认哈希（网盘目录里看不到 QQ 号），raw 直接用发送者 ID
+        user_dir_mode = str(cfg_get(self.config, "user_dir_mode", DEFAULT_USER_DIR_MODE) or "").strip().lower()
+        if user_dir_mode not in USER_DIR_MODES:
+            if user_dir_mode:
+                logger.warning(f"[baidu_netdisk] ⚠️ 非法的 user_dir_mode ({user_dir_mode})，回退默认 {DEFAULT_USER_DIR_MODE}")
+            user_dir_mode = DEFAULT_USER_DIR_MODE
+        state.user_dir_mode = user_dir_mode
+
+        # 4) 黑名单 / 白名单 / 插件管理员（按发送者 ID 匹配，所有平台通用）
+        self._blacklist = _parse_user_ids(cfg_get(self.config, "blacklist", ""))
+        self._whitelist = _parse_user_ids(cfg_get(self.config, "whitelist", ""))
+        self._plugin_admins = _parse_user_ids(cfg_get(self.config, "plugin_admins", ""))
+
+        # 5) 每用户每日配额：0 = 不限制
+        self._user_daily_limit = _config_int(self.config, "user_daily_limit", 0, minimum=0)
+        self._user_daily_mb = _config_int(self.config, "user_daily_mb", 0, minimum=0)
+
+        # 6) 分享下载临时目录的清理策略
+        view_cleanup = str(cfg_get(self.config, "view_temp_cleanup_mode", "after") or "after").strip().lower()
+        self._view_temp_cleanup_mode = view_cleanup if view_cleanup in VIEW_TEMP_CLEANUP_MODES else "after"
+
+        # 7) 清理开关：下载后删网盘文件 / 发送后删本地文件
+        state.auto_delete_cloud = _config_bool(self.config, "auto_delete_cloud", True)
+        self._cleanup_after_send = _config_bool(self.config, "cleanup_after_send", False)
+
+        # 8) 进度报告与下载超时
+        self._progress_enabled = _config_bool(self.config, "progress_enabled", False)
+        self._progress_interval = _config_int(self.config, "progress_interval", 30, minimum=1)
+        state.download_timeout_seconds = _config_int(self.config, "timeout_seconds", -1, minimum=-1)
+
+        # 9) 定时清理：小时数写进 state，线程每轮重读，所以改完时间不用重载插件
+        _schedule_local_cleanup(_config_int(self.config, "local_cleanup_hour", 3, minimum=-1, maximum=23))
+        self._cloud_cleanup_days = _config_int(self.config, "cloud_cleanup_days", 7, minimum=1)
+        self._schedule_cloud_cleanup(
+            _config_int(self.config, "cloud_cleanup_hour", -1, minimum=-1, maximum=23),
+            self._cloud_cleanup_days,
+        )
+
+        return sorted(set(needs_reload))
+
+    def _resolve_download_dir(self) -> str:
+        """配置里的下载目录（留空 = 插件数据目录下的 downloads/），建不出来回退默认。"""
+        custom_dir = str(cfg_get(self.config, "download_dir", "")).strip()
+        target = os.path.abspath(custom_dir) if custom_dir else os.path.join(PLUGIN_DATA_DIR, "downloads")
+        try:
+            os.makedirs(target, exist_ok=True)
+        except OSError as e:
+            logger.warning(f"[baidu_netdisk] ⚠️ 配置的下载目录 ({target}) 不可用 ({e})，回退到默认路径")
+            target = os.path.join(PLUGIN_DATA_DIR, "downloads")
+            try:
+                os.makedirs(target, exist_ok=True)
+            except OSError as fallback_err:
+                logger.error(f"[baidu_netdisk] ❌ 默认下载目录也不可用 ({fallback_err})")
+        return target
+
+    def _sync_bpcs_savedir(self) -> bool:
+        """把下载目录同步给 BaiduPCS-Go；工具还没装时留给首次安装后的流程。
+
+        返回是否已同步（工具没装时返回 False，下次套用配置时再试）。"""
+        if not state.download_dir:
+            return False
+        if not _ensure_bpcs_exe():
+            logger.warning(f"[baidu_netdisk] ⚠️ {_BPCS_EXE_NAME} 不可用，首次登录时会自动下载，配置将在下载后生效")
+            return False
+        _run_bpcs(["config", "set", "-savedir", state.download_dir], timeout=15)
+        return True
+
+    async def _save_plugin_config(self) -> bool:
+        """把 self.config 落盘；当前 AstrBot 没有保存接口时返回 False。"""
+        save_async = getattr(self.config, "save_config_async", None)
+        if callable(save_async):
+            try:
+                return bool(await save_async())
+            except Exception as e:
+                logger.error(f"[baidu_netdisk] ❌ 保存插件配置失败: {e}")
+                return False
+        save = getattr(self.config, "save_config", None)
+        if not callable(save):
+            return False
+        try:
+            await asyncio.to_thread(save)  # 同步实现要写盘，别卡事件循环
+            return True
+        except Exception as e:
+            logger.error(f"[baidu_netdisk] ❌ 保存插件配置失败: {e}")
+            return False
 
     # ---- WebUI 视图接口 ----
 
@@ -225,6 +269,8 @@ class BaiduNetdiskPlugin(Star):
         register_api(f"{base}/overview", self.api_view_overview, ["GET"], "百度网盘视图：概览与下载任务")
         register_api(f"{base}/cloud", self.api_view_cloud, ["GET"], "百度网盘视图：我的网盘文件")
         register_api(f"{base}/action", self.api_view_action, ["POST"], "百度网盘视图：网盘与本地文件操作")
+        register_api(f"{base}/settings", self.api_view_settings, ["GET"], "百度网盘视图：读取插件设置")
+        register_api(f"{base}/settings/save", self.api_view_settings_save, ["POST"], "百度网盘视图：保存插件设置")
 
     @staticmethod
     def _normalize_view_path(raw: object) -> str | None:
@@ -238,6 +284,40 @@ class BaiduNetdiskPlugin(Star):
         if any(seg == ".." for seg in parts):
             return None
         return "/" + "/".join(parts) if parts else "/"
+
+    async def _view_account_state(self) -> dict:
+        """登录态 / 账号 / 会员 / 容量：页面每 2 秒轮询一次，合并缓存几秒。
+
+        每轮都去读 pcs_config.json 并把会员、容量接口各打一遍是纯浪费（前两者
+        自己还有更长的缓存），这里给登录态本身也加一层短 TTL，登录/退出时失效。"""
+        now = time.monotonic()
+        cached = self._view_account_cache
+        if cached is not None and now - cached[0] < _VIEW_ACCOUNT_TTL_SECONDS:
+            return cached[1]
+        tool_ready = _ensure_bpcs_exe()
+        login = bool(_init_bpcs()) if tool_ready else False
+        account = ""
+        vip: dict = {}
+        quota: dict = {}
+        if login:
+            user = _first_bpcs_user(_load_bpcs_config(quiet=True) or {})
+            account = str(user.get("name") or user.get("uid") or "")
+            vip_cache = self._view_vip_cache
+            if vip_cache is not None and now - vip_cache[0] < 300:
+                vip = vip_cache[1]
+            else:
+                vip = await asyncio.to_thread(get_account_vip)
+                self._view_vip_cache = (now, vip)
+            quota_cache = self._view_quota_cache
+            if quota_cache is not None and now - quota_cache[0] < 60:
+                quota = quota_cache[1]
+            else:
+                quota = await asyncio.to_thread(get_account_quota)
+                self._view_quota_cache = (now, quota)
+        data = {"login": login, "account": account, "account_vip": vip,
+                "quota": quota, "tool_ready": tool_ready}
+        self._view_account_cache = (now, data)
+        return data
 
     async def api_view_overview(self) -> object:
         """视图概览：登录/工具状态、进行中任务、最近下载文件。"""
@@ -291,32 +371,13 @@ class BaiduNetdiskPlugin(Star):
             pwd = str(resume.get("pwd") or "")
             item["share_url"] = (f"https://pan.baidu.com/s/{surl}"
                                  + (f"?pwd={pwd}" if pwd else "")) if surl else ""
-        tool_ready = _ensure_bpcs_exe()
-        login = bool(_init_bpcs()) if tool_ready else False
-        account = ""
-        account_vip: dict = {}
-        quota: dict = {}
-        if login:
-            user = _first_bpcs_user(_load_bpcs_config(quiet=True) or {})
-            account = str(user.get("name") or user.get("uid") or "")
-            vip_cache = self._view_vip_cache
-            if vip_cache is not None and now - vip_cache[0] < 300:
-                account_vip = vip_cache[1]
-            else:
-                account_vip = await asyncio.to_thread(get_account_vip)
-                self._view_vip_cache = (now, account_vip)
-            quota_cache = self._view_quota_cache
-            if quota_cache is not None and now - quota_cache[0] < 60:
-                quota = quota_cache[1]
-            else:
-                quota = await asyncio.to_thread(get_account_quota)
-                self._view_quota_cache = (now, quota)
+        account = await self._view_account_state()
         return json_response({
-            "login": login,
-            "account": account,
-            "account_vip": account_vip,
-            "quota": quota,
-            "tool_ready": tool_ready,
+            "login": account["login"],
+            "account": account["account"],
+            "account_vip": account["account_vip"],
+            "quota": account["quota"],
+            "tool_ready": account["tool_ready"],
             "download_dir": state.download_dir or "",
             "cloud_dir": state.cloud_save_dir or "",
             "active": active,
@@ -341,6 +402,111 @@ class BaiduNetdiskPlugin(Star):
         if "error" in result:
             return error_response(str(result["error"]))
         return json_response(result)
+
+    def _settings_providers(self) -> list[dict]:
+        """配置项 ai_provider_id 的下拉数据：当前可用的对话模型。"""
+        get_all = getattr(self.context, "get_all_providers", None)
+        providers: list[dict] = []
+        for provider in (get_all() if callable(get_all) else []) or []:
+            cfg = getattr(provider, "provider_config", None)
+            cfg = cfg if isinstance(cfg, dict) else {}
+            provider_id = str(cfg.get("id", "") or "").strip()
+            if not provider_id:
+                continue
+            model = str(getattr(provider, "model_name", "") or "").strip()
+            providers.append({"id": provider_id,
+                              "label": f"{provider_id}（{model}）" if model else provider_id})
+        return providers
+
+    async def api_view_settings(self) -> object:
+        """视图设置页：按分组给出配置项、当前值、可选模型与今日用量。
+
+        登录态、账号、下载目录这些页面上别处（顶部徽章、左栏页脚）已经有了，
+        这里不再重复下发一遍。
+
+        字段类型、取值范围、敏感项与需重载项全部来自 `_conf_schema.json`
+        （见 core/settings.py），新增配置项不用再改前端。"""
+        if request is None:
+            return error_response("当前 AstrBot 不支持插件 Web API")
+        groups = []
+        for group in settings_groups():
+            fields = []
+            for field in group["fields"]:
+                item = dict(field)
+                raw = cfg_get(self.config, str(field["key"]), field.get("default"))
+                if field["type"] == "secret":
+                    # 凭证类只回「是否已设置」，原值不出页面
+                    item["value"] = ""
+                    item["is_set"] = bool(str(raw or "").strip())
+                    item["preview"] = mask_secret(raw)
+                else:
+                    item["value"] = raw if raw is not None else field.get("default")
+                fields.append(item)
+            groups.append({**group, "fields": fields})
+        usage = await asyncio.to_thread(_usage_today)
+        rows = [{"uid": uid, "count": row["count"], "bytes": row["bytes"]}
+                for uid, row in usage.items()]
+        rows.sort(key=lambda item: (-item["count"], -item["bytes"], item["uid"]))
+        return json_response({
+            "groups": groups,
+            "providers": self._settings_providers(),
+            "usage": {
+                "day": time.strftime("%Y-%m-%d"),
+                "rows": rows[:50],
+                "total": len(rows),
+                "count_limit": self._user_daily_limit,
+                "mb_limit": self._user_daily_mb,
+            },
+        })
+
+    async def api_view_settings_save(self) -> object:
+        """视图设置页保存：校验 → 写进分组配置 → 落盘 → 立刻套用到运行中的实例。"""
+        if request is None:
+            return error_response("当前 AstrBot 不支持插件 Web API")
+        try:
+            body = await request.json(default={})
+        except Exception as e:
+            return error_response(f"请求格式不正确：{e}")
+        values = body.get("values") if isinstance(body, dict) else None
+        if not isinstance(values, dict) or not values:
+            return error_response("没有需要保存的配置项")
+
+        fields = settings_field_map()
+        cleaned: dict[str, object] = {}
+        errors: list[str] = []
+        for key, raw in values.items():
+            field = fields.get(str(key))
+            if field is None:
+                errors.append(f"未知配置项：{key}")
+                continue
+            value, err = coerce_setting(field, raw)
+            if err:
+                errors.append(err)
+                continue
+            cleaned[str(key)] = value
+        if errors:
+            return error_response("；".join(errors))
+        if not cleaned:
+            return error_response("没有需要保存的配置项")
+
+        previous = {key: cfg_get(self.config, key, "") for key in cleaned}
+        for key, value in cleaned.items():
+            cfg_set(self.config, key, value)
+        if not await self._save_plugin_config():
+            # 落盘失败就把内存里的值退回：否则页面看着改成功了，重启又变回来
+            for key, value in previous.items():
+                cfg_set(self.config, key, value)
+            return error_response("保存失败：当前 AstrBot 没提供配置保存接口，请到插件设置页修改")
+
+        needs_reload = self._apply_runtime_config(set(cleaned))
+        # 面板是单管理员，记「谁改的」没意义；记改动项即可，排查时能对上配置差异
+        logger.info(f"[baidu_netdisk] 视图保存配置：{', '.join(sorted(cleaned))}")
+        message = f"已保存 {len(cleaned)} 项配置"
+        if needs_reload:
+            titles = [str(fields[key]["title"]) for key in needs_reload if key in fields]
+            message += f"；{'、'.join(titles) or '部分配置'}需重载插件后生效"
+        return json_response({"ok": True, "changed": sorted(cleaned),
+                              "needs_reload": needs_reload, "message": message})
 
     @staticmethod
     def _clean_view_name(raw: object) -> str:
@@ -596,6 +762,7 @@ class BaiduNetdiskPlugin(Star):
 
     async def _view_login_qr_poll(self) -> object:
         if _init_bpcs():
+            self._view_account_cache = None  # 刚登录：下轮概览重新读账号与容量
             return json_response({"state": "done"})
         capture = self._view_qr_event
         messages = list(getattr(capture, "messages", []) or []) if capture is not None else []
@@ -652,7 +819,17 @@ class BaiduNetdiskPlugin(Star):
             if "error" in result:
                 return error_response(str(result["error"]))
             self._view_vip_cache = None
+            self._view_quota_cache = None
+            self._view_account_cache = None
             return json_response({"ok": True, "message": "已退出登录"})
+
+        if op == "usage_reset":
+            uid = str(body.get("uid") or "").strip()
+            if not uid:
+                return error_response("缺少要重置的用户 ID")
+            _usage_reset(uid)
+            logger.info(f"[baidu_netdisk] 视图重置今日用量: {uid}")
+            return json_response({"ok": True, "message": f"已重置 {uid} 的今日用量"})
 
         if op == "resume_download":
             local = str(body.get("path") or "").strip()
@@ -1683,27 +1860,19 @@ class BaiduNetdiskPlugin(Star):
         return removed
 
     def _schedule_cloud_cleanup(self, hour: int, days: int) -> None:
-        """每天定时清理插件在网盘里创建的临时目录（hour<0 关闭）。"""
+        """每天定时清理插件在网盘里创建的临时目录（hour<0 关闭）。
+
+        小时数与保留天数写进 state，线程每轮重读：设置页改完这两项不用重载插件。"""
+        state.cloud_cleanup_hour = hour
+        state.cloud_cleanup_days = days
         if hour < 0 or hour > 23:
             logger.info("[baidu_netdisk] cloud auto-cleanup disabled")
-            return
         if state.cloud_cleanup_thread_started:
             return
         state.cloud_cleanup_thread_started = True
-
-        def _worker() -> None:
-            while True:
-                now = time.localtime()
-                target = time.mktime((now.tm_year, now.tm_mon, now.tm_mday,
-                                      hour, 0, 0, 0, 0, -1))
-                if target <= time.time():
-                    target += 86400
-                time.sleep(max(target - time.time(), 1))
-                self._cleanup_cloud(days)
-                time.sleep(60)
-
-        threading.Thread(target=_worker, daemon=True, name="baidupan-cloud-cleanup").start()
-        logger.info(f"[baidu_netdisk] scheduled cloud cleanup at {hour}:00 daily, keep {days} days")
+        _start_daily_worker("baidupan-cloud-cleanup",
+                            lambda: state.cloud_cleanup_hour,
+                            lambda: self._cleanup_cloud(state.cloud_cleanup_days))
 
     def _get_zip_max_mb(self) -> int:
         """文件夹打包 zip 的体积上限（MB），0 = 不限制。"""

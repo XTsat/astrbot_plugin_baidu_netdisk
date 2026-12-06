@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 
 from astrbot.api import logger
 
-from ..domain.constants import _IS_WINDOWS, USER_DIR_MODE_RAW
+from ..domain.constants import _DAILY_TICK_SECONDS, _IS_WINDOWS, USER_DIR_MODE_RAW
 from ..domain.paths import _FILE_WRITE_LOCK, _MANIFEST_LOCK, _MANIFEST_PATH, _NOTICE_LOCK, _NOTICE_MAX_CHARS, _NOTICE_MAX_PER_USER, _NOTICE_PATH
 from ..domain.state import state
 
@@ -127,6 +127,19 @@ def _usage_load() -> dict:
     data = _read_json(_USAGE_PATH, {})
     days = data.get("days") if isinstance(data, dict) else {}
     return days if isinstance(days, dict) else {}
+
+def _usage_today() -> dict[str, dict]:
+    """今天每个用户的下载次数与字节数（视图「今日用量」用）。"""
+    day = _usage_load().get(_usage_day()) or {}
+    if not isinstance(day, dict):
+        return {}
+    rows: dict[str, dict] = {}
+    for uid, item in day.items():
+        if not isinstance(item, dict):
+            continue
+        rows[str(uid)] = {"count": int(item.get("count") or 0),
+                          "bytes": int(item.get("bytes") or 0)}
+    return rows
 
 def _usage_get(uid: str) -> dict:
     """当天该用户的下载次数与字节数。"""
@@ -320,27 +333,55 @@ def _cleanup_local_dir() -> int:
 
 def _schedule_local_cleanup(hour: int) -> None:
     """安排每天定时清理本地下载文件（仅清理插件自己下载的文件）。"""
+    state.local_cleanup_hour = hour
     if hour < 0 or hour > 23:
         logger.info("[baidu_netdisk] local auto-cleanup disabled")
-        return
     if state.cleanup_thread_started:
-        logger.info("[baidu_netdisk] local cleanup thread already running, skip")
+        # 线程只起一次：小时数每次循环重新读 state.local_cleanup_hour，
+        # 所以设置页改完时间不用重载插件
         return
     state.cleanup_thread_started = True
+    _start_daily_worker("baidupan-cleanup",
+                        lambda: state.local_cleanup_hour,
+                        _cleanup_local_dir)
+
+def _start_daily_worker(name: str, hour_getter: Callable[[], int],
+                        action: Callable[[], None]) -> None:
+    """起一个每天定点执行 action 的守护线程。
+
+    hour_getter 每轮重新取值（-1/非法值 = 关闭，继续空转等待），每次只睡
+    最多 `_DAILY_TICK_SECONDS` 秒，所以改小时或在关闭/开启之间切换最迟一个
+    tick 生效，不用重载插件；执行失败只记日志，不让线程退出。"""
+    def _sleep_until(target: float, hour: int) -> bool:
+        """睡到 target；期间小时数被改过就返回 True（让调用方重新算目标）。"""
+        while True:
+            remaining = target - time.time()
+            if remaining <= 0:
+                return False
+            time.sleep(min(remaining, _DAILY_TICK_SECONDS))
+            if hour_getter() != hour:
+                return True
 
     def _worker() -> None:
         while True:
+            hour = hour_getter()
+            if hour < 0 or hour > 23:
+                time.sleep(_DAILY_TICK_SECONDS)
+                continue
             now = time.localtime()
             target = time.mktime((now.tm_year, now.tm_mon, now.tm_mday,
                                   hour, 0, 0, 0, 0, -1))
             if target <= time.time():
-                target += 86400  # 明天
-            time.sleep(max(target - time.time(), 1))
-            _cleanup_local_dir()
-            time.sleep(60)
+                target += 86400  # 今天已过点，排到明天
+            if _sleep_until(target, hour):
+                continue  # 等待期间改了时间：重新算，别按旧时刻执行
+            try:
+                action()
+            except Exception as e:
+                logger.warning(f"[baidu_netdisk] ⚠️ 定时任务 {name} 执行失败: {e}")
+            time.sleep(_DAILY_TICK_SECONDS)
 
-    threading.Thread(target=_worker, daemon=True, name="baidupan-cleanup").start()
-    logger.info(f"[baidu_netdisk] scheduled local cleanup at {hour}:00 daily")
+    threading.Thread(target=_worker, daemon=True, name=name).start()
 
 def _user_bucket(user_id: str) -> str:
     """用户标识 → 转存子目录名（网盘转存目录与本地镜像路径共用）。

@@ -39,6 +39,8 @@ USER_DIR_MODE_RAW = "raw"  # 直接用发送者原始 ID（如 QQ 号）命名�
 
 USER_DIR_MODES = (DEFAULT_USER_DIR_MODE, USER_DIR_MODE_RAW)
 
+VIEW_TEMP_CLEANUP_MODES = ("after", "scheduled", "keep")  # 分享下载临时目录：结束即删 / 交给定时清理 / 一直保留
+
 FLASH_TASK_LIMIT_MB = 200
 
 _ZIP_MAX_MB_DEFAULT = 10240  # 文件夹打包上限默认值（MB，10GB 对应 QQ 闪传大文件通道）；可在配置中修改，0=不限制
@@ -121,6 +123,12 @@ _TREE_MAX_ITEMS = 300  # 目录树最多记录多少项；/pan down <序号或�
 _PICK_MAX_ITEMS = 5  # /pan pick 单次最多挑选并受理几项（避免一次排队过多）
 _PICK_CATALOG_LIMIT = 200  # 送给模型挑选的候选目录项上限（控制提示词长度）
 _PICK_TIMEOUT_SECONDS = 30  # AI 挑选的默认超时，可被配置项 ai_timeout_seconds 覆盖
+
+_DAILY_TICK_SECONDS = 30  # 每日定时任务的检查粒度：改小时/开关最迟这么久生效
+
+_SETTINGS_MAX_TEXT_LENGTH = 2000  # 设置页里文本类配置项允许的最大长度（挡住误粘贴的整段网页）
+
+_VIEW_ACCOUNT_TTL_SECONDS = 5.0  # 视图轮询间隔 2 秒：登录态/账号信息缓存 5 秒，避免每轮都读配置文件
 
 _TREE_NUM_HINT = "💡 每项前面的数字是序号，下载时可直接用序号选择"
 

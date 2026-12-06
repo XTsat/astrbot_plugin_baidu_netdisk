@@ -13,3 +13,7 @@ plugin_data/
 .venv/
 venv/
 *.log
+# goal 轮过程稿（报告 / 日志）
+.runs/
+RUN_LOG.md
+RUN_REPORT.md
