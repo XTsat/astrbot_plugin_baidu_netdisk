@@ -47,6 +47,14 @@ _ZIP_MAX_MB_DEFAULT = 10240  # 文件夹打包上限默认值（MB，10GB 对应
 
 _SEND_FILES_THRESHOLD_DEFAULT = 3  # 文件夹内文件数 ≤ 此值时逐个发送（原始文件更易命中秒传），超过则打包 zip
 
+# 文件发送结果（三态）。超时必须与「真的失败」分开：平台的等待上限到了只说明框架不再等这次
+# 调用，NapCat 侧往往还在继续上传并最终送达，按失败报给用户会让同一份大文件传两遍
+_SEND_OK = "ok"
+
+_SEND_FAILED = "failed"
+
+_SEND_TIMEOUT = "timeout"
+
 _DOWNLOAD_HARD_CAP_SECONDS = 12 * 3600
 
 _MSG_BLACKLISTED = "你没有权限使用该功能。"

@@ -39,7 +39,7 @@ from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_down
 from .core.download import DownloadControl, _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
 from .core.settings import RESTART_KEYS, coerce_setting, mask_secret, settings_field_map, settings_groups
 from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_quota, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
-from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _VIEW_ACCOUNT_TTL_SECONDS, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FILES_THRESHOLD_DEFAULT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, VIEW_TEMP_CLEANUP_MODES, _ZIP_MAX_MB_DEFAULT
+from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _VIEW_ACCOUNT_TTL_SECONDS, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FAILED, _SEND_FILES_THRESHOLD_DEFAULT, _SEND_OK, _SEND_TIMEOUT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, VIEW_TEMP_CLEANUP_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, cfg_set, migrate_flat_config
@@ -62,6 +62,18 @@ class _QuotaExceededError(Exception):
 def _parse_user_ids(raw: object) -> set[str]:
     """把「逗号 / 空格 / 中文逗号」分隔的 ID 串解析成集合（黑名单、白名单、插件管理员共用）。"""
     return {part.strip() for part in re.split(r"[,，\s]+", str(raw or "").strip()) if part.strip()}
+
+
+def _is_send_timeout_error(err: BaseException) -> bool:
+    """发送异常是否只是「平台等太久」，而不是真的没发出去。
+
+    OneBot 适配器的 API 等待上限是 180 秒（写死在 AstrBot 适配器里，插件改不了），而 1GB
+    级文件上传常常更久：超时只说明框架不再等这次调用，NapCat 侧通常仍在继续上传，文件最终
+    照样到达。把它当失败报给用户，用户会以为没收到而重发，同一份大文件要再传一遍。"""
+    if isinstance(err, asyncio.TimeoutError | TimeoutError):
+        return True
+    text = str(err).lower()
+    return "timeout" in text or "timed out" in text or "超时" in text
 
 
 @register(
@@ -1271,11 +1283,17 @@ class BaiduNetdiskPlugin(Star):
             # notify=False：这里是唯一一次发送，_send_folder 内部再发一次就是重复
             text = await self._send_folder(event, dl, share_url, label=label, notify=False)
             await self._notify_user(event, text)
-        elif await self._send_file(event, dl, share_url):
-            self._remove_local_after_send(dl)
-            await self._notify_user(event, f"✅ 「{label}」下载并发送完成")
         else:
-            await self._notify_user(event, f"📁 「{label}」已下载到 {dl['path']}，但发送失败")
+            result = await self._send_file(event, dl, share_url)
+            if result == _SEND_OK:
+                self._remove_local_after_send(dl)
+                await self._notify_user(event, f"✅ 「{label}」下载并发送完成")
+            elif result == _SEND_TIMEOUT:
+                # 超时只说明框架不再等这次调用：_send_file 已回过「还在上传」的说明，
+                # 这里再报失败就是自相矛盾（文件通常随后就到）
+                logger.info(f"[baidu_netdisk] ⏳ 「{label}」上传超时，按仍在送达处理")
+            else:
+                await self._notify_user(event, f"📁 「{label}」已下载到 {dl['path']}，但发送失败")
 
     def _schedule_interrupt_delivery(self, event: AstrMessageEvent, guard: "_DownloadGuard",
                                      consumed: dict, share_url: str, label: str) -> None:
@@ -1706,10 +1724,13 @@ class BaiduNetdiskPlugin(Star):
             return
         dl = {"path": path, "name": str(target.get("name") or ""), "size": int(target.get("size") or 0)}
         yield event.plain_result(f"⏳ 正在重新发送：{dl['name']} ...")
-        if await self._send_file(event, dl, ""):
+        result = await self._send_file(event, dl, "")
+        if result == _SEND_OK:
             yield event.plain_result(f"✅ 已重新发送：{dl['name']}")
-        else:
+        elif result == _SEND_FAILED:
             yield event.plain_result(f"📁 发送未成功，文件仍在本地：{path}")
+        # 超时（_SEND_TIMEOUT）不额外发消息：_send_file 已经回过「还在上传、稍后送达」的说明，
+        # 再补一句「未发送成功」会让用户重发，同一份大文件又要传一遍
 
     def _is_plugin_admin(self, event: AstrMessageEvent) -> bool:
         """机器人管理员，或配置在「插件管理员」里的用户。
@@ -1887,32 +1908,47 @@ class BaiduNetdiskPlugin(Star):
         platform = getattr(event.platform_meta, "name", "") if event.platform_meta else ""
         return "qq_official" in platform
 
+    async def _send_notice(self, event: AstrMessageEvent, text: str) -> None:
+        """回发一条纯文本提示；提示本身发不出去时只记日志，不打断发送流程（否则用户完全没反馈）。"""
+        try:
+            await event.send(MessageChain(chain=[Plain(text)]))
+        except Exception as e:
+            logger.warning(f"[baidu_netdisk] ⚠️ 发送提示失败: {e}；内容: {text}")
+
     async def _send_direct_with_fallback(self, event: AstrMessageEvent, file_path: str, name: str,
                                          share_url: str, msg: str, sep: str = "，",
-                                         ok_log: str = "", fail_log: str = "文件发送失败") -> bool:
-        """直接发送文件；失败则回发一条降级文案（含分享链接），并返回 False。
+                                         ok_log: str = "", fail_log: str = "文件发送失败") -> str:
+        """直接发送文件，返回 _SEND_OK / _SEND_TIMEOUT / _SEND_FAILED。
+
+        只有真失败才回发降级文案（含分享链接）。平台等待超时单独成一态：只回发「还在上传、
+        稍后送达」的说明，既不报失败、也不让调用方再补一句「未发送成功」——大文件多半随后
+        就送到，报失败会诱导用户重发而把同一份文件再传一遍（判据见 _is_send_timeout_error）。
 
         sep 是降级文案与分享链接之间的标点：各平台历史文案不同，逐字保留。
         ok_log / fail_log 同理：各平台原有的排查关键字（哪个通道发的、失败在哪一步）
-        不能因为合并成一个函数就丢掉，默认值只给本就没有专属日志的调用点用。
-        降级提示本身发不出去时用户将完全没有反馈，所以至少留下日志便于排查。"""
+        不能因为合并成一个函数就丢掉，默认值只给本就没有专属日志的调用点用。"""
         try:
             await event.send(MessageChain(chain=[File(name=name, file=file_path)]))
             if ok_log:
                 logger.info(f"[baidu_netdisk] {ok_log}")
-            return True
+            return _SEND_OK
         except Exception as e:
+            if _is_send_timeout_error(e):
+                logger.warning(f"[baidu_netdisk] ⏳ {fail_log}（平台等待超时，文件可能仍在送达）: {e}")
+                pending = (f"⏳ 文件 {name} 上传中：平台单次等待上限（约 3 分钟）已到，"
+                           "文件通常仍在继续上传并会稍后送达（不是发送失败，请勿重复发送）")
+                if share_url:
+                    pending = f"{pending}{sep}若长时间未收到，也可自行下载: {share_url}"
+                await self._send_notice(event, pending)
+                return _SEND_TIMEOUT
             logger.warning(f"[baidu_netdisk] ⚠️ {fail_log}: {e}")
         if share_url:
             msg = f"{msg}{sep}请自行下载: {share_url}"
-        try:
-            await event.send(MessageChain(chain=[Plain(msg)]))
-        except Exception as e:
-            logger.warning(f"[baidu_netdisk] ⚠️ 发送降级提示失败: {e}；内容: {msg}")
-        return False
+        await self._send_notice(event, msg)
+        return _SEND_FAILED
 
-    async def _send_file(self, event: AstrMessageEvent, dl: dict, share_url: str = "") -> bool:
-        """根据平台类型和文件大小选择发送方式。"""
+    async def _send_file(self, event: AstrMessageEvent, dl: dict, share_url: str = "") -> str:
+        """根据平台类型和文件大小选择发送方式；返回 _SEND_OK / _SEND_TIMEOUT / _SEND_FAILED。"""
         file_path = dl["path"]
         file_size = dl["size"]
         size_mb = file_size / (1024 * 1024)
@@ -1935,7 +1971,7 @@ class BaiduNetdiskPlugin(Star):
         else:  # onebot 及默认
             return await self._send_onebot(event, file_path, name, size_mb, share_url)
 
-    async def _send_onebot(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> bool:
+    async def _send_onebot(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> str:
         """OneBot / napcat 路径：直接发送文件，失败则发送链接"""
         logger.info(f"[baidu_netdisk] _send_onebot: name={name}, size={size_mb:.1f}MB")
         return await self._send_direct_with_fallback(
@@ -1943,13 +1979,13 @@ class BaiduNetdiskPlugin(Star):
             ok_log="_send_onebot: direct send success",
             fail_log="_send_onebot: direct send failed")
 
-    async def _send_other(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> bool:
+    async def _send_other(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> str:
         """其他平台路径：直接发送文件，失败则发送链接"""
         return await self._send_direct_with_fallback(
             event, file_path, name, share_url, "⚠️ 文件发送失败",
             fail_log="send file failed")
 
-    async def _send_official(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> bool:
+    async def _send_official(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> str:
         """QQ官方机器人路径：<=200MB 走官方API上传，>200MB 只能返回链接"""
         logger.info(f"[baidu_netdisk] _send_official: name={name}, size={size_mb:.1f}MB, limit={FLASH_TASK_LIMIT_MB}MB")
         if size_mb <= FLASH_TASK_LIMIT_MB:
@@ -1963,12 +1999,8 @@ class BaiduNetdiskPlugin(Star):
         msg = "⚠️ 文件超过200MB，QQ官方API暂不支持大文件上传"
         if share_url:
             msg += f"，请自行下载: {share_url}"
-        try:
-            await event.send(MessageChain(chain=[Plain(msg)]))
-        except Exception as e:
-            # 兜底提示本身发不出去时用户将完全没有反馈，至少留下日志便于排查
-            logger.warning(f"[baidu_netdisk] ⚠️ 发送降级提示失败: {e}；内容: {msg}")
-        return False
+        await self._send_notice(event, msg)
+        return _SEND_FAILED
 
     async def _send_folder(self, event: AstrMessageEvent, dl: dict, share_url: str = "",
                            label: str = "", notify: bool = True) -> str:
@@ -1987,14 +2019,23 @@ class BaiduNetdiskPlugin(Star):
         threshold = self._get_send_files_threshold()
         if 0 < count <= threshold:
             sent = 0
+            pending = 0
             for fd in files:
-                if await self._send_file(event, fd, share_url):
+                result = await self._send_file(event, fd, share_url)
+                if result == _SEND_OK:
                     sent += 1
+                elif result == _SEND_TIMEOUT:
+                    pending += 1
             if sent == count:
                 return f"✅ {subject} 下载完成，共 {count} 个文件已全部发送"
+            # 超时的文件多半还在上传，不能算失败：只说已发出、稍后送达
+            if sent + pending == count:
+                return (f"⏳ {subject} 下载完成，共 {count} 个文件已发出"
+                        f"（其中 {pending} 个上传耗时较长，稍后会送达），本地路径: {dl['path']}")
             if sent > 0:
+                rest = "其余发送失败" if not pending else f"{pending} 个上传耗时较长、稍后可能送达，其余发送失败"
                 return (f"✅ {subject} 下载完成，共 {count} 个文件，"
-                        f"已发送 {sent} 个（其余发送失败），本地路径: {dl['path']}")
+                        f"已发送 {sent} 个（{rest}），本地路径: {dl['path']}")
 
         # 打包 zip 前先判断体积，避免压缩完才发现发不动（白占磁盘/耗时）
         platform = getattr(event.platform_meta, "name", "") if event.platform_meta else ""
@@ -2028,16 +2069,20 @@ class BaiduNetdiskPlugin(Star):
                     f"stored={z.get('stored')}, deflated={z.get('deflated')}")
         # 磁盘上用带随机后缀的唯一名（避免同名文件夹并发打包互相覆盖），发给用户时用干净名
         z_send = dict(z, name=zip_name)
+        sent_result = _SEND_FAILED
         try:
-            sent_ok = await self._send_file(event, z_send, share_url)
+            sent_result = await self._send_file(event, z_send, share_url)
         finally:
             # zip 是临时产物：发送结束后即清理（成功已送达 / 失败也发不动），避免堆积占盘
             try:
                 os.remove(z["path"])
             except OSError:
                 pass  # 临时 zip 可能已被上一轮清理删除
-        if sent_ok:
+        if sent_result == _SEND_OK:
             return f"✅ {subject} 下载完成，已打包为 {zip_name} 发送（共 {count} 个文件）"
+        if sent_result == _SEND_TIMEOUT:
+            return (f"⏳ {subject} 下载完成，已打包为 {zip_name} 发出，"
+                    f"上传耗时较长，稍后会送达（共 {count} 个文件）")
         return await self._folder_fallback(event, dl, "⚠️ zip 发送失败，未发送", subject, notify)
 
     async def _folder_fallback(self, event: AstrMessageEvent, dl: dict, extra: str = "",
@@ -3160,10 +3205,11 @@ class BaiduNetdiskPlugin(Star):
                             await self._send_folder(event, dl, share_url, notify=False))
                     else:
                         # 走统一发送策略：平台适配（onebot/official/other）、大小限制、
-                        # 发送失败回退分享链接都由 _send_file 处理
-                        if await self._send_file(event, dl, share_url):
+                        # 发送失败回退分享链接、上传超时只说「稍后送达」都由 _send_file 处理
+                        result = await self._send_file(event, dl, share_url)
+                        if result == _SEND_OK:
                             self._remove_local_after_send(dl)
-                        else:
+                        elif result == _SEND_FAILED:
                             yield event.plain_result(f"📁 发送未成功，文件已保存到本地: {dl['path']}")
             finally:
                 if dl_future is None:
