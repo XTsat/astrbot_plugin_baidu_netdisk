@@ -18,7 +18,6 @@
             </svg>
           </span>
           <span class="brand-name">百度网盘</span>
-          <span class="brand-sub">AstrBot 插件</span>
         </div>
         <div class="topbar-status">
           <span class="pill" id="login-pill"><span class="dot"></span><span class="pill-text">连接中…</span><span class="vip-badge" id="vip-badge" hidden></span></span>
@@ -30,7 +29,6 @@
 
       <div class="layout">
         <aside class="sidebar">
-          <div class="sidebar-label">我的空间</div>
           <nav class="nav">
             <button class="nav-item is-active" type="button" data-tab="downloads">
               <span class="nav-icon" aria-hidden="true">
@@ -130,15 +128,6 @@
                 <p class="page-sub">浏览与管理当前登录账号的网盘文件</p>
               </div>
               <div class="page-actions">
-                <input class="text-input text-input--search" id="cloud-search" type="search"
-                  autocomplete="off" placeholder="在当前目录里搜索" aria-label="在当前目录里搜索" />
-                <select class="select-input select-input--sort" id="cloud-sort" aria-label="排序方式">
-                  <option value="name">按名称</option>
-                  <option value="time">按修改时间</option>
-                  <option value="size">按大小</option>
-                </select>
-                <button class="btn btn-ghost" type="button" id="cloud-mkdir">新建文件夹</button>
-                <button class="btn btn-ghost" type="button" id="cloud-up">上一级</button>
                 <button class="btn btn-ghost" type="button" id="cloud-refresh">刷新</button>
               </div>
             </div>
@@ -152,7 +141,22 @@
             </section>
 
             <section class="card">
-              <div class="crumbs" id="crumbs"></div>
+              <div class="cloud-toolbar">
+                <div class="cloud-trail">
+                  <button class="btn btn-ghost btn-up" type="button" id="cloud-up" title="回到上一级目录">↑ 上一级</button>
+                  <div class="crumbs" id="crumbs"></div>
+                </div>
+                <div class="cloud-tools">
+                  <input class="text-input text-input--search" id="cloud-search" type="search"
+                    autocomplete="off" placeholder="在当前目录里搜索" aria-label="在当前目录里搜索" />
+                  <select class="select-input select-input--sort" id="cloud-sort" aria-label="排序方式">
+                    <option value="name">按名称</option>
+                    <option value="time">按修改时间</option>
+                    <option value="size">按大小</option>
+                  </select>
+                  <button class="btn btn-ghost" type="button" id="cloud-mkdir">新建文件夹</button>
+                </div>
+              </div>
               <div id="cloud-list"></div>
             </section>
           </section>

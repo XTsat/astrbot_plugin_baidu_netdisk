@@ -312,16 +312,22 @@ button {
 
 .page-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .btn {
+  /* 按钮文字永不折行：中文按钮被压窄时会一个字一行，很难看 */
+  flex: 0 0 auto;
   padding: 7px 14px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
   color: var(--fg);
   font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -981,22 +987,75 @@ button.file-row {
   transition: width 0.4s ease;
 }
 
+/* 面包屑 + 搜索/排序同一行：左边路径、右边检索，互不挤压 */
+.cloud-toolbar {
+  /* 路径与工具永远同一行：路径过长就截断，工具组不参与换行 */
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* 路径一侧：上一级 + 面包屑，占剩余空间，过长自己收 */
+.cloud-trail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.btn-up {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+/* 检索与新建：与路径同一行的右侧，宽度不够时先压搜索框 */
+.cloud-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.cloud-tools .text-input--search {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.cloud-tools .select-input,
+.cloud-tools .btn {
+  flex: 0 0 auto;
+}
+
 .crumbs {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
+  overflow: hidden;
   font-size: 13px;
 }
 
 .crumb {
+  max-width: 190px;
+  overflow: hidden;
   padding: 2px 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--brand-deep);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1009,6 +1068,7 @@ button.file-row {
 }
 
 .crumb-sep {
+  flex: 0 0 auto;
   color: var(--muted);
 }
 
@@ -1572,4 +1632,77 @@ button.file-row {
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
+}
+
+@media (max-width: 860px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .settings-nav {
+    position: static;
+    flex-direction: row;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .settings-nav-item {
+    border-color: var(--border);
+    white-space: nowrap;
+  }
+
+  .field-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .field {
+    padding: 10px 14px;
+  }
+
+  .select-input--sort {
+    order: 3;
+  }
+}
+
+@media (max-width: 560px) {
+  /* 窄屏下页头已经竖排：操作按钮自己占一行，从左边开始，
+     别再靠 width:100% + flex-end 把它们甩到最右边、左边留一大块空 */
+  .page-actions {
+    width: auto;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  /* 窄屏只是把控件压紧一点，排布仍是同一行 */
+  .cloud-toolbar {
+    gap: 6px;
+  }
+
+  .cloud-tools {
+    gap: 6px;
+  }
+
+  .cloud-tools .select-input,
+  .cloud-tools .btn {
+    padding: 6px 8px;
+  }
+
+  .usage-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+}
+
+@media (max-width: 560px) {
+  .settings-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .settings-actions {
+    justify-content: flex-start;
+  }
 }
