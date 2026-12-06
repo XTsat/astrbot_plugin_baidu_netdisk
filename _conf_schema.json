@@ -94,6 +94,12 @@
         "hint": "文件夹内文件数 ≤ 此值时逐个发送原始文件（更易命中 QQ 秒传，无需完整上传）；超过则打包 zip 发送。0=总是打包。默认 3",
         "default": 3
       },
+      "send_list_recall_seconds": {
+        "type": "int",
+        "description": "本地重发列表自动撤回（秒）",
+        "hint": "/pan send 的列表发出后多少秒自动撤回（用户选了序号会立即撤回）。列表里是全部文件名，留在群里只是刷屏。QQ 里非群主/管理员的机器人只能撤回自己 2 分钟内的消息，所以默认 90 秒；填 0 = 不撤回。",
+        "default": 90
+      },
       "progress_enabled": {
         "type": "bool",
         "description": "下载时显示进度和速度",

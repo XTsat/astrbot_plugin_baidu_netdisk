@@ -55,6 +55,13 @@ _SEND_FAILED = "failed"
 
 _SEND_TIMEOUT = "timeout"
 
+# `/pan send` 列表消息的自动撤回秒数默认值。QQ 里非群主/管理员的机器人只能撤回自己发出的
+# 2 分钟内的消息，超过 120 秒就撤不回来，所以默认值必须小于它（留出协议端往返的余量）
+_SEND_LIST_RECALL_DEFAULT = 90
+
+# 撤回/发送这类协议端调用的等待上限：协议端掉线时 call_action 会一直挂着，撤回任务只会越积越多
+_RECALL_TIMEOUT = 10.0
+
 _DOWNLOAD_HARD_CAP_SECONDS = 12 * 3600
 
 _MSG_BLACKLISTED = "你没有权限使用该功能。"

@@ -27,6 +27,7 @@ INT_LIMITS: dict[str, tuple[int, int | None]] = {
     "user_daily_mb": (0, None),
     "zip_max_size": (0, None),
     "send_files_threshold": (0, 1000),
+    "send_list_recall_seconds": (0, 600),
     "progress_interval": (1, 3600),
     "max_file_size": (0, None),
     "timeout_seconds": (-1, None),

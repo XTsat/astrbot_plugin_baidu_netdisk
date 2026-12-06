@@ -16,7 +16,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
@@ -39,7 +39,7 @@ from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_down
 from .core.download import DownloadControl, _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
 from .core.settings import RESTART_KEYS, coerce_setting, mask_secret, settings_field_map, settings_groups
 from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_quota, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
-from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _VIEW_ACCOUNT_TTL_SECONDS, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _SEL_NUM_RE, _SEND_FAILED, _SEND_FILES_THRESHOLD_DEFAULT, _SEND_OK, _SEND_TIMEOUT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, VIEW_TEMP_CLEANUP_MODES, _ZIP_MAX_MB_DEFAULT
+from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _VIEW_ACCOUNT_TTL_SECONDS, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _RECALL_TIMEOUT, _SEL_NUM_RE, _SEND_FAILED, _SEND_FILES_THRESHOLD_DEFAULT, _SEND_LIST_RECALL_DEFAULT, _SEND_OK, _SEND_TIMEOUT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, VIEW_TEMP_CLEANUP_MODES, _ZIP_MAX_MB_DEFAULT
 from .domain.paths import _GITHUB_PROXY_FILE, PLUGIN_DATA_DIR
 from .domain.state import state
 from .utils.config import cfg_get, cfg_set, migrate_flat_config
@@ -62,6 +62,37 @@ class _QuotaExceededError(Exception):
 def _parse_user_ids(raw: object) -> set[str]:
     """把「逗号 / 空格 / 中文逗号」分隔的 ID 串解析成集合（黑名单、白名单、插件管理员共用）。"""
     return {part.strip() for part in re.split(r"[,，\s]+", str(raw or "").strip()) if part.strip()}
+
+
+def _event_call_action(event: AstrMessageEvent) -> Callable[..., Awaitable[object]] | None:
+    """取协议端的原始 API 入口（aiocqhttp 的 call_action）；拿不到时返回 None。
+
+    AstrBot 的 event.send 不会把 message_id 交回来，而撤回只能靠 id，所以发要撤回的消息时
+    改走协议端原始接口。非 OneBot 平台（QQ 官方等）没有这个入口，退回通用发送、不撤回。"""
+    bot = getattr(event, "bot", None)
+    call_action = getattr(bot, "call_action", None) or getattr(
+        getattr(bot, "api", None), "call_action", None)
+    return call_action if callable(call_action) else None
+
+
+def _message_id_from(resp: object) -> str:
+    """从协议端返回里取出消息 id；取不到返回空串。
+
+    形状不统一（``{"message_id": 123}``、再套一层 ``data``、或直接给对象），逐个试；
+    负数也是合法 id（NapCat 给自己发出的消息就是负数），不能按正负号筛掉。"""
+    holders = [resp, resp.get("data")] if isinstance(resp, dict) else [getattr(resp, "data", None)]
+    for holder in holders:
+        if not isinstance(holder, dict):
+            continue
+        for key in ("message_id", "msg_id"):
+            value = holder.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                return str(value)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
 
 
 def _is_send_timeout_error(err: BaseException) -> bool:
@@ -130,6 +161,12 @@ class BaiduNetdiskPlugin(Star):
         # 后台任务引用：LLM 工具把耗时的转存/下载 detach 出去执行（工具超时只有 120 秒），
         # 必须持有引用，否则任务可能在跑的过程中被 GC 回收
         self._background_tasks: set[asyncio.Task] = set()
+        # `/pan send` 列表消息：会话 → 消息 id / 到点撤回的定时任务（列表里有全部文件名，
+        # 用户选完序号或超时就该消失）
+        self._send_list_msgs: dict[str, str] = {}
+        self._send_list_timers: dict[str, asyncio.Task] = {}
+        # 「协议端给不出消息 id」只提示一次，否则每次列列表都刷一行
+        self._recall_unavailable_logged = False
         # 已受理但还没被事件循环调度的任务键：同一轮里重复的工具调用要能立刻被拦住
         self._pending_jobs: set[str] = set()
         # 已受理（工具返回「已开始」）但下载还没登记的窗口内，占住这些用户不能被切换链接：
@@ -1701,13 +1738,117 @@ class BaiduNetdiskPlugin(Star):
             lines.append("💡 你是管理员，列表包含所有用户的文件。")
         return "\n".join(lines)
 
+    def _get_send_list_recall_seconds(self) -> int:
+        """`/pan send` 列表消息发出后多少秒自动撤回（0 = 不撤回）。"""
+        return _config_int(self.config, "send_list_recall_seconds",
+                           _SEND_LIST_RECALL_DEFAULT, minimum=0)
+
+    async def _send_tracked_text(self, event: AstrMessageEvent, text: str) -> str:
+        """发一条纯文本并尽量拿到它的消息 id；拿不到返回空串（这次不撤回）。
+
+        走协议端原始接口是为了拿到 message_id——event.send 不返回它，没有 id 就撤不回。
+        接口不可用或调用失败时退回通用发送：拿不到 id 只是撤回不生效，列表本身不能丢
+        （协议端偶尔发出去了却报错，此时会多出一条同样的列表，比用户拿不到列表好）。
+        """
+        call_action = _event_call_action(event)
+        if callable(call_action):
+            payload = [{"type": "text", "data": {"text": text}}]
+            group_id = str(event.get_group_id() or "")
+            user_id = str(event.get_sender_id() or "")
+            try:
+                if group_id.isdigit():
+                    resp = await asyncio.wait_for(
+                        call_action("send_group_msg", group_id=int(group_id), message=payload),
+                        timeout=_RECALL_TIMEOUT)
+                elif user_id.isdigit():
+                    resp = await asyncio.wait_for(
+                        call_action("send_private_msg", user_id=int(user_id), message=payload),
+                        timeout=_RECALL_TIMEOUT)
+                else:
+                    raise ValueError("缺少可用的会话 ID")
+                return _message_id_from(resp)
+            except Exception as e:
+                logger.warning(f"[baidu_netdisk] ⚠️ 直接发送失败，改用通用发送（本次不撤回）: {e}")
+        await event.send(MessageChain(chain=[Plain(text)]))
+        return ""
+
+    async def _delete_message(self, call_action: Callable[..., Awaitable[object]],
+                              message_id: str) -> None:
+        """撤回自己发出的一条消息；失败只记日志（可能已被手动撤回、或已超过平台撤回时限）。"""
+        try:
+            await asyncio.wait_for(call_action("delete_msg", message_id=int(message_id)),
+                                   timeout=_RECALL_TIMEOUT)
+        except Exception as e:
+            logger.warning(f"[baidu_netdisk] ⚠️ 撤回消息失败（消息 {message_id}）: {e}")
+
+    def _arm_send_list_recall(self, event: AstrMessageEvent, message_id: str) -> None:
+        """记下刚发出的列表消息，到点自动撤回（0 秒 = 不撤回）。
+
+        列表里是全部文件名，用户选完序号就没用了，留在群里只是刷屏。QQ 里非群主/管理员的
+        机器人只能撤回自己 2 分钟内的消息，默认值因此小于 120 秒（见 _SEND_LIST_RECALL_DEFAULT）。"""
+        key = event.unified_msg_origin
+        self._forget_send_list(key)  # 上一份列表还没到点：先收掉，避免两个定时器抢同一条
+        if not message_id:
+            if not self._recall_unavailable_logged and self._get_send_list_recall_seconds() > 0:
+                self._recall_unavailable_logged = True
+                logger.warning("[baidu_netdisk] ⚠️ 认不出 /pan send 列表的消息 ID"
+                               "（协议端不提供撤回能力），列表不会自动撤回")
+            return
+        delay = self._get_send_list_recall_seconds()
+        if delay <= 0:
+            return
+        call_action = _event_call_action(event)
+        if not callable(call_action):
+            return
+        self._send_list_msgs[key] = message_id
+        task = asyncio.create_task(self._send_list_recall_later(call_action, key, message_id, delay))
+
+        def _forget(t: asyncio.Task) -> None:
+            # 只清自己这一条：后面又发了一份列表时，新定时器不能被旧任务的收尾顺手删掉
+            if self._send_list_timers.get(key) is t:
+                self._send_list_timers.pop(key, None)
+
+        self._send_list_timers[key] = task
+        task.add_done_callback(_forget)
+
+    async def _send_list_recall_later(self, call_action: Callable[..., Awaitable[object]],
+                                      key: str, message_id: str, delay: int) -> None:
+        """到点撤回列表（后台跑，不占着命令）。"""
+        try:
+            await asyncio.sleep(delay)
+            await self._delete_message(call_action, message_id)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._send_list_msgs.get(key) == message_id:
+                self._send_list_msgs.pop(key, None)
+
+    def _forget_send_list(self, key: str) -> None:
+        """丢掉该会话上一次列表的定时撤回（不动已经发出去的消息）。"""
+        task = self._send_list_timers.pop(key, None)
+        if task is not None:
+            task.cancel()
+        self._send_list_msgs.pop(key, None)
+
+    def _recall_send_list(self, event: AstrMessageEvent) -> None:
+        """用户已经用序号选了文件：立刻撤回上一次的列表（后台删，不堵住发送）。"""
+        key = event.unified_msg_origin
+        message_id = self._send_list_msgs.pop(key, "")
+        task = self._send_list_timers.pop(key, None)
+        if task is not None:
+            task.cancel()
+        call_action = _event_call_action(event)
+        if message_id and callable(call_action):
+            self._spawn_background_job(self._delete_message(call_action, message_id))
+
     async def _send_local_dispatch(self, event: AstrMessageEvent, parts: list[str],
                                    uid: str) -> AsyncGenerator[MessageEventResult, None]:
         """本地文件重发：不带序号列出最近下载，带序号直接发送（不重新转存/下载）。"""
         admin = self._is_plugin_admin(event)
         files = self._local_files_for_user(uid, admin)
         if len(parts) < 2:
-            yield event.plain_result(self._render_local_files(files, admin))
+            text = self._render_local_files(files, admin)
+            self._arm_send_list_recall(event, await self._send_tracked_text(event, text))
             return
         raw = parts[1].strip()
         if not raw.isdigit():
@@ -1723,6 +1864,7 @@ class BaiduNetdiskPlugin(Star):
             yield event.plain_result("❌ 文件已不存在或不在下载目录内，无法重发")
             return
         dl = {"path": path, "name": str(target.get("name") or ""), "size": int(target.get("size") or 0)}
+        self._recall_send_list(event)  # 序号已经用上，列表没用了
         yield event.plain_result(f"⏳ 正在重新发送：{dl['name']} ...")
         result = await self._send_file(event, dl, "")
         if result == _SEND_OK:
@@ -3278,6 +3420,10 @@ class BaiduNetdiskPlugin(Star):
         下载线程与 BPCS 子进程无法被安全中断，所以这里不强行取消，只把在途任务数写进日志：
         否则重载后用户看到的是「命令没反应」，管理员在日志里也找不到线索。"""
         await super().terminate()
+        for task in list(self._send_list_timers.values()):
+            task.cancel()
+        self._send_list_timers.clear()
+        self._send_list_msgs.clear()
         if self._background_tasks:
             logger.warning(f"[baidu_netdisk] ⚠️ 插件卸载时仍有 {len(self._background_tasks)} 个"
                            "后台下载/转存任务在跑，它们会继续执行但结果不会发送")
