@@ -68,7 +68,7 @@ def _parse_user_ids(raw: object) -> set[str]:
     "astrbot_plugin_baidu_netdisk",
     "XTsat",
     "百度网盘分享文件自动下载发送",
-    "2.2.0",
+    "2.3.0",
     "https://github.com/XTsat/astrbot_plugin_baidu_netdisk",
 )
 class BaiduNetdiskPlugin(Star):
