@@ -1330,7 +1330,8 @@ class BaiduNetdiskPlugin(Star):
                 # 这里再报失败就是自相矛盾（文件通常随后就到）
                 logger.info(f"[baidu_netdisk] ⏳ 「{label}」上传超时，按仍在送达处理")
             else:
-                await self._notify_user(event, f"📁 「{label}」已下载到 {dl['path']}，但发送失败")
+                await self._notify_user(
+                    event, f"📁 「{label}」已下载完成但发送失败（可用 /pan send 重新发送）")
 
     def _schedule_interrupt_delivery(self, event: AstrMessageEvent, guard: "_DownloadGuard",
                                      consumed: dict, share_url: str, label: str) -> None:
@@ -1870,7 +1871,8 @@ class BaiduNetdiskPlugin(Star):
         if result == _SEND_OK:
             yield event.plain_result(f"✅ 已重新发送：{dl['name']}")
         elif result == _SEND_FAILED:
-            yield event.plain_result(f"📁 发送未成功，文件仍在本地：{path}")
+            # 不贴本地绝对路径：群里的其他人不需要知道服务器装在哪，文件名足够定位
+            yield event.plain_result(f"📁 发送未成功，文件仍在本地：{dl['name']}（可用 /pan send 重新发送）")
         # 超时（_SEND_TIMEOUT）不额外发消息：_send_file 已经回过「还在上传、稍后送达」的说明，
         # 再补一句「未发送成功」会让用户重发，同一份大文件又要传一遍
 
@@ -2148,7 +2150,7 @@ class BaiduNetdiskPlugin(Star):
                            label: str = "", notify: bool = True) -> str:
         """文件夹下载完成后的发送策略（QQ 等平台不能直接发送文件夹）：
         文件数 ≤ 阈值（默认 3，可配置）时逐个发送；否则打包 zip 当单文件发送；
-        打包失败或体积超限时降级为「本地路径 + 文件清单」。
+        打包失败或体积超限时降级为「文件清单 + 本地保存提示」。
         notify=False 时降级文本不在内部发送，由调用方负责发给用户（命令路径下
         调用方会 yield 返回值，内部再发一次就是重复发送）。"""
         files = dl.get("files") or []
@@ -2173,11 +2175,11 @@ class BaiduNetdiskPlugin(Star):
             # 超时的文件多半还在上传，不能算失败：只说已发出、稍后送达
             if sent + pending == count:
                 return (f"⏳ {subject} 下载完成，共 {count} 个文件已发出"
-                        f"（其中 {pending} 个上传耗时较长，稍后会送达），本地路径: {dl['path']}")
+                        f"（其中 {pending} 个上传耗时较长，稍后会送达）")
             if sent > 0:
                 rest = "其余发送失败" if not pending else f"{pending} 个上传耗时较长、稍后可能送达，其余发送失败"
                 return (f"✅ {subject} 下载完成，共 {count} 个文件，"
-                        f"已发送 {sent} 个（{rest}），本地路径: {dl['path']}")
+                        f"已发送 {sent} 个（{rest}），可用 /pan send 重新发送")
 
         # 打包 zip 前先判断体积，避免压缩完才发现发不动（白占磁盘/耗时）
         platform = getattr(event.platform_meta, "name", "") if event.platform_meta else ""
@@ -2229,7 +2231,7 @@ class BaiduNetdiskPlugin(Star):
 
     async def _folder_fallback(self, event: AstrMessageEvent, dl: dict, extra: str = "",
                                label: str = "", notify: bool = True) -> str:
-        """文件夹无法直接发送时的降级输出：报完成 + 本地路径 + 文件清单。
+        """文件夹无法直接发送时的降级输出：报完成 + 本地保存提示 + 文件清单。
 
         notify=False 只返回文本、不发送：命令路径的调用方会 yield 这段文本，
         内部再发一次就会让用户收到两遍。"""
@@ -2238,7 +2240,8 @@ class BaiduNetdiskPlugin(Star):
         lines = [f"✅ {subject} 下载完成，共 {len(files)} 个文件"]
         if extra:
             lines.append(extra)
-        lines.append(f"📁 本地保存路径: {dl['path']}")
+        # 只给「存在哪里」的概念，不贴服务器绝对路径：群里其他人不该看到部署目录
+        lines.append("📁 已保存到本地下载目录（可在网盘页「最近下载」查看）")
         lines.append("📋 可用 /pan down <路径> 挑选下载，文件清单（最多显示 20 个）：")
         for fd in files[:20]:
             lines.append(f"• {fd.get('name')}（{_format_size(str(fd.get('size') or 0))}）")
@@ -3352,7 +3355,8 @@ class BaiduNetdiskPlugin(Star):
                         if result == _SEND_OK:
                             self._remove_local_after_send(dl)
                         elif result == _SEND_FAILED:
-                            yield event.plain_result(f"📁 发送未成功，文件已保存到本地: {dl['path']}")
+                            yield event.plain_result(
+                                f"📁 发送未成功，文件已保存到本地：{dl['name']}（可用 /pan send 重新发送）")
             finally:
                 if dl_future is None:
                     guard.abandon()  # worker 还没启动，立即归还锁与下载通道
