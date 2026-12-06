@@ -5,6 +5,8 @@ import { createSettingsPane } from "./settings.js";
 const BRIDGE_WAIT_ATTEMPTS = 20;
 const BRIDGE_WAIT_INTERVAL_MS = 100;
 const POLL_INTERVAL_MS = 2000;
+// 没有进行中的任务时没必要 2 秒一问：退避到 10 秒，有任务立刻回到 2 秒
+const POLL_IDLE_MS = 10000;
 
 const state = {
   bridge: null,
@@ -789,15 +791,18 @@ function setTab(tab) {
 
 function startPolling() {
   stopPolling();
-  state.timer = setInterval(() => {
+  const tick = async () => {
     if (state.tab === "downloads" && document.visibilityState !== "hidden") {
-      loadOverview({ silent: true });
+      await loadOverview({ silent: true });
     }
-  }, POLL_INTERVAL_MS);
+    const active = Number(state.overview && state.overview.counts && state.overview.counts.active) || 0;
+    state.timer = setTimeout(tick, active > 0 ? POLL_INTERVAL_MS : POLL_IDLE_MS);
+  };
+  state.timer = setTimeout(tick, POLL_INTERVAL_MS);
 }
 
 function stopPolling() {
-  if (state.timer) clearInterval(state.timer);
+  if (state.timer) clearTimeout(state.timer);
   state.timer = null;
 }
 
@@ -975,6 +980,15 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !els.modal.hidden) closeModal(false);
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      stopPolling();
+      return;
+    }
+    if (state.tab === "downloads") loadOverview({ silent: true });
+    startPolling();
   });
 
   window.addEventListener("beforeunload", () => {
