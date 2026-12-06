@@ -7,10 +7,11 @@ import re
 import requests as _req
 import subprocess
 import threading
+import time
 
 from astrbot.api import logger
 
-from ..domain.constants import _BPCS_EXE_NAME, BPCS_PATH, _BROWSER_UA, _IS_WINDOWS, _LOGIN_ERR_RE, _LOGIN_ERR_RE_PWD, _MSG_BPCS_UNAVAILABLE
+from ..domain.constants import _BPCS_EXE_NAME, BPCS_PATH, _BROWSER_UA, _IS_WINDOWS, _LOGIN_ERR_RE, _LOGIN_ERR_RE_PWD, _MSG_BPCS_UNAVAILABLE, _PAN_SESSION_TTL_SECONDS
 from ..domain.paths import PLUGIN_DATA_DIR
 from ..domain.state import state
 from .fs import _atomic_write, _atomic_write_json
@@ -194,6 +195,7 @@ def _login_via_config(bduss: str, stoken: str = "", cookies: str = "") -> dict:
         _atomic_write_json(config_path, cfg, indent=1, mode=0o600)
     except OSError as e:
         return {"error": f"写入配置失败: {e}"}
+    _invalidate_pan_session()
 
     out, err, _ = _run_bpcs(["who"], timeout=15)
     text = ((out or "") + " " + (err or "")).strip()
@@ -258,6 +260,7 @@ def _patch_config_stoken(stoken: str, bduss: str = "") -> None:
                 user["bduss"] = bduss
             # 这份配置 BaiduPCS-Go 自己也会读写，保持 indent=4 以免两边来回改格式
             _atomic_write_json(config_path, cfg, indent=4)
+            _invalidate_pan_session()
             logger.info(f"[baidu_netdisk] patched stoken into config")
     except Exception as e:
         logger.warning(f"[baidu_netdisk] ⚠️ failed to patch config: {e}")
@@ -348,6 +351,7 @@ def logout_bpcs(allow_insecure_tls: bool = False) -> dict:
     text = (out or "") + chr(10) + (err or "")
     if code == 0:
         state.bpcs_inited = False
+        _invalidate_pan_session()
         logger.info("[baidu_netdisk] BaiduPCS-Go logged out via /pan login out")
         return {"success": True}
     return {"error": f"退出失败（退出码 {code}）: {text.strip()[:200]}"}
@@ -408,7 +412,50 @@ def _apply_baidu_cookies(sess: _req.Session, cookies_str: str) -> None:
         if k and v:
             sess.cookies.set(k, v, domain=".baidu.com")
 
+_pan_session_generation = 0
+_pan_session_lock = threading.Lock()
+
+
+class _PanSessionSlot(threading.local):
+    """每个线程各存一份 pan session：避免多线程共用 requests.Session，
+    又能让同一个线程（asyncio 线程池里被复用的那个）不必每次重新预热。"""
+
+    session: object | None = None
+    created_at: float = 0.0
+    generation: int = -1
+
+
+_pan_slot = _PanSessionSlot()
+
+
+def _invalidate_pan_session() -> None:
+    """凭证变了（登录/退出）时丢弃所有线程已缓存的 pan session，下次使用时重建。"""
+    global _pan_session_generation
+    with _pan_session_lock:
+        _pan_session_generation += 1
+
+
 def _build_pan_session() -> object:
+    """取当前线程可复用的 pan session；过期或凭证刚变过就重建。
+
+    预热 `pan.baidu.com/disk/main` 要一次整页请求（慢且频繁会被限流），
+    而浏览目录 / 列分享 / 重命名这类操作一次只要一个 session，因此按
+    `_PAN_SESSION_TTL_SECONDS` 复用；未登录时不缓存失败结果。"""
+    generation = _pan_session_generation
+    session = _pan_slot.session
+    if (session is not None and _pan_slot.generation == generation
+            and time.monotonic() - _pan_slot.created_at < _PAN_SESSION_TTL_SECONDS):
+        return session
+    session = _new_pan_session()
+    if session is None:
+        return None
+    _pan_slot.session = session
+    _pan_slot.created_at = time.monotonic()
+    _pan_slot.generation = generation
+    return session
+
+
+def _new_pan_session() -> object:
     """从 pcs_config.json 读取 cookies，构建已登录的 requests.Session。
     自动访问 pan.baidu.com/disk/main 获取 csrfToken / PANPSC 等 pan 专用 cookie。"""
     cfg = _load_bpcs_config()

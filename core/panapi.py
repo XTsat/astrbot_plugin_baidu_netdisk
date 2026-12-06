@@ -8,7 +8,7 @@ import time
 
 from astrbot.api import logger
 
-from ..domain.constants import _BPCS_LS_RE, _MSG_NEED_LOGIN, _TREE_DISPLAY_LIMIT_PER_DIR, _TREE_MAX_ITEMS, _TREE_NUM_HINT
+from ..domain.constants import _BPCS_LS_RE, _MSG_NEED_LOGIN, _PAN_BDSTOKEN_TTL_SECONDS, _TREE_DISPLAY_LIMIT_PER_DIR, _TREE_MAX_ITEMS, _TREE_NUM_HINT
 from ..utils.bpcs import _build_pan_session
 from ..utils.size import _format_size
 
@@ -22,7 +22,25 @@ def _grab_share_field(html: str, key: str) -> str:
     return m.group(1) if m else ""
 
 def _get_bdstoken(sess: _req.Session) -> str:
-    """通过轻量接口获取 bdstoken（不依赖 /s/ 分享页渲染，分享页故障时仍可用）。"""
+    """取 bdstoken：同一个 session 内按 TTL 复用，取不到不缓存（下次重试）。"""
+    cached = getattr(sess, "_baidu_bdstoken_cache", None)
+    if isinstance(cached, tuple) and len(cached) == 2:
+        try:
+            if time.time() - float(cached[0]) < _PAN_BDSTOKEN_TTL_SECONDS:
+                return str(cached[1])
+        except (TypeError, ValueError):
+            pass
+    token = _fetch_bdstoken(sess)
+    if token:
+        try:
+            setattr(sess, "_baidu_bdstoken_cache", (time.time(), token))
+        except Exception:  # 自定义 session 对象可能不允许设属性：退化成每次现取
+            logger.debug("[baidu_netdisk] bdstoken 缓存不可用，改为每次获取")
+    return token
+
+
+def _fetch_bdstoken(sess: _req.Session) -> str:
+    """请求轻量接口拿 bdstoken（不依赖 /s/ 分享页渲染，分享页故障时仍可用）。"""
     try:
         r = sess.get(
             "https://pan.baidu.com/api/gettemplatevariable",

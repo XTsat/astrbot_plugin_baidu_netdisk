@@ -128,6 +128,10 @@ _DAILY_TICK_SECONDS = 30  # 每日定时任务的检查粒度：改小时/开关
 
 _SETTINGS_MAX_TEXT_LENGTH = 2000  # 设置页里文本类配置项允许的最大长度（挡住误粘贴的整段网页）
 
+_PAN_SESSION_TTL_SECONDS = 300  # 百度 pan session 复用时长：预热 pan cookie 要一次整页请求，不能每次列目录都重来
+
+_PAN_BDSTOKEN_TTL_SECONDS = 600  # bdstoken 复用时长（换号登录会主动失效）
+
 _VIEW_ACCOUNT_TTL_SECONDS = 5.0  # 视图轮询间隔 2 秒：登录态/账号信息缓存 5 秒，避免每轮都读配置文件
 
 _TREE_NUM_HINT = "💡 每项前面的数字是序号，下载时可直接用序号选择"
