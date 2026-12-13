@@ -112,7 +112,7 @@ def _is_send_timeout_error(err: BaseException) -> bool:
     "astrbot_plugin_baidu_netdisk",
     "XTsat",
     "百度网盘分享文件自动下载发送",
-    "2.3.1",
+    "2.3.2",
     "https://github.com/XTsat/astrbot_plugin_baidu_netdisk",
 )
 class BaiduNetdiskPlugin(Star):
