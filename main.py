@@ -2090,6 +2090,19 @@ class BaiduNetdiskPlugin(Star):
             text = f"{text}，若长时间未收到，也可自行下载: {share_url}"
         return text
 
+    def _flash_needed(self, platform: str, official: bool) -> bool:
+        """原生发不出去时是否值得改走 QQ 闪传。
+
+        闪传把文件上传给「另一个 QQ 客户端」，链接再发回当前会话。当前会话已经是
+        OneBot(napcat/SnowLuma) 的 QQ 时没有跨平台可言：同一个 QQ 机器人自己发文件
+        本来就会走闪传，再开一个闪传任务只是把同一份文件重传一遍，所以直接跳过、
+        保持原有发送与降级行为。official 与闪传机器人不是同一个号，仍算跨号，照常兜底。"""
+        if not self._flash_enabled:
+            return False
+        if official:
+            return True
+        return not str(platform or "").startswith("aiocqhttp")
+
     async def _send_file(self, event: AstrMessageEvent, dl: dict, share_url: str = "") -> str:
         """发送单个文件：所有平台都先走原生发送，发不出去且闪传开关打开时改用 QQ 闪传链接。
 
@@ -2106,7 +2119,8 @@ class BaiduNetdiskPlugin(Star):
         official = self._is_official_target(event) or self._get_send_mode() == "official"
         tag = f"send file[{platform or 'unknown'}]"
         logger.info(f"[baidu_netdisk] _send_file: platform={platform}, official={official}, "
-                    f"flash={'on' if self._flash_enabled else 'off'}")
+                    f"flash={'on' if self._flash_enabled else 'off'}, "
+                    f"flash_fallback={self._flash_needed(platform, official)}")
 
         result = _SEND_FAILED
         if official and size_mb > FLASH_TASK_LIMIT_MB:
@@ -2120,8 +2134,8 @@ class BaiduNetdiskPlugin(Star):
                 await self._send_notice(event, self._send_timeout_text(name, share_url))
                 return _SEND_TIMEOUT
 
-        # 原生发不出去（含 official 大文件）：闪传开关打开时先试 QQ 闪传分享链接
-        if self._flash_enabled and await self._try_flash_send(event, dl):
+        # 原生发不出去（含 official 大文件）：闪传开关打开且确有跨平台需求时，先试 QQ 闪传分享链接
+        if self._flash_needed(platform, official) and await self._try_flash_send(event, dl):
             return _SEND_OK
 
         if official and size_mb > FLASH_TASK_LIMIT_MB:

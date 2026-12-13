@@ -116,7 +116,7 @@
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
 | 发送模式（`send_mode`） | string | onebot | onebot：napcat/SnowLuma；official：QQ 官方；other：其他平台（只决定原生发送方式，与闪传兜底无关） |
-| 启用 QQ 闪传兜底（`flash_transfer_enabled`） | bool | false | 开启后，文件用当前平台发不出去（含 QQ 官方超 200MB）时，改用 QQ 闪传上传并发送分享链接；需配置一个已连接的 QQ(OneBot) 机器人 |
+| 启用 QQ 闪传兜底（`flash_transfer_enabled`） | bool | false | 开启后，文件用当前平台发不出去（含 QQ 官方超 200MB）时，改用 QQ 闪传上传并发送分享链接；需配置一个已连接的 QQ(OneBot) 机器人。当前会话本身就是 NapCat / SnowLuma 的 QQ 时不启用（同号没有跨平台可言，原生发送失败后照旧返回分享链接） |
 | 闪传使用的 QQ 机器人（`flash_qq_platform_id`） | string | 空 | 填 AstrBot 平台配置里的 QQ(OneBot / aiocqhttp) 平台实例 ID；留空则自动使用第一个已连接的 QQ 机器人 |
 
 <details>
@@ -142,7 +142,7 @@
 
 - `max_file_size` 决定「是否下载」，`send_mode` 决定「怎么发」；official 模式超 200MB 时不会上传，直接返回原分享链接（文件已下载到本地，可从本地路径自取）
 - `send_mode` 未配置时根据当前平台自动选择 onebot 或 official
-- 以上是「原生发送」；`flash_transfer_enabled` 打开且配置了 QQ 机器人后，任何平台原生发不出去都会改用 QQ 闪传分享链接
+- 以上是「原生发送」；`flash_transfer_enabled` 打开且配置了 QQ 机器人后，除 NapCat / SnowLuma 会话本身（同号，原生发送就是闪传，无需二次上传）外，原生发不出去都会改用 QQ 闪传分享链接；QQ 官方机器人虽在 QQ，但闪传由另一个 QQ 号上传，属跨号，同样启用
 
 ### 数据
 
@@ -219,7 +219,7 @@
 - napcat 闪传存在已知 BUG（Issue #2015），大文件闪传可能失败并降级为返回链接
 - 1GB 级大文件上传可能超过平台单次等待上限（约 3 分钟）：此时机器人会提示「上传中，稍后送达」，文件通常仍会送到，**不要重复发送**（重发会让同一份大文件再传一遍）
 - QQ 官方机器人模式超 200MB 会在下载前直接拦截并返回链接
-- **QQ 闪传兜底**：开启「启用 QQ 闪传兜底」后，需要一个已连接、且在 NapCat / SnowLuma 等支持闪传的协议端登录的 QQ 机器人；闪传链接由 QQ 生成（形如 `https://qfile.qq.com/q/xxxx`，默认有效期 14 天），在别的平台打开即可下载。没有可用 QQ 机器人时会自动退回原分享链接 / 本地清单，不影响下载
+- **QQ 闪传兜底**：开启「启用 QQ 闪传兜底」后，需要一个已连接、且在 NapCat / SnowLuma 等支持闪传的协议端登录的 QQ 机器人；闪传链接由 QQ 生成（形如 `https://qfile.qq.com/q/xxxx`，默认有效期 14 天），在别的平台打开即可下载。没有可用 QQ 机器人时会自动退回原分享链接 / 本地清单，不影响下载。该兜底只处理「跨平台 / 跨号」场景：当前会话已是 NapCat / SnowLuma 的 QQ 时跳过，避免同一份文件被同一个号重传一遍
 - **Docker 部署**：登录凭证固定存放在**插件数据目录**（`data/plugin_data/astrbot_plugin_baidu_netdisk/` 下的 `pcs_config.json`），随 AstrBot 的 data 卷一起持久化，重建容器 / 升级插件都不会丢登录态；从旧版本升级时插件会自动把原有位置的凭证迁移过去一次，无需重新登录。凭证位置不再受系统用户目录或 `BAIDUPCS_GO_CONFIG_DIR` 环境变量影响
 
 ### 项目信息
