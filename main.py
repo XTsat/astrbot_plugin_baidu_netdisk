@@ -37,6 +37,7 @@ except ImportError:  # 旧版 AstrBot 没有插件 Web API：视图不会注册�
 
 from .core.concurrency import _DownloadGuard, _DuplicateDownloadError, _get_download_semaphore, _release_download_slot
 from .core.download import DownloadControl, _config_bool, _config_int, download_from_cloud, _get_local_file_size, _next_progress, _zip_files
+from .core.flash import upload_via_flash
 from .core.settings import RESTART_KEYS, coerce_setting, mask_secret, settings_field_map, settings_groups
 from .core.panapi import create_cloud_folder, delete_cloud_items, get_account_quota, get_account_vip, list_my_disk, list_share_content, rename_cloud_item, _list_share_tree_api, _share_switch_lock, _transfer_via_api
 from .domain.constants import _BPCS_EXE_NAME, _BROWSER_UA, DEFAULT_CLOUD_SAVE_DIR, DEFAULT_USER_DIR_MODE, FLASH_TASK_LIMIT_MB, _VIEW_ACCOUNT_TTL_SECONDS, _INTERRUPT_POLL_SECONDS, _MAX_CONCURRENT_DOWNLOADS, _MSG_BAD_LINK, _MSG_BLACKLISTED, _MSG_BUSY, _MSG_LINK_SWITCHED, _MSG_NEED_LIST, _PICK_CATALOG_LIMIT, _PICK_MAX_ITEMS, _PICK_TIMEOUT_SECONDS, _RECALL_TIMEOUT, _SEL_NUM_RE, _SEND_FAILED, _SEND_FILES_THRESHOLD_DEFAULT, _SEND_LIST_RECALL_DEFAULT, _SEND_OK, _SEND_TIMEOUT, _USER_LOCK_MAX_ENTRIES, USER_DIR_MODES, VIEW_TEMP_CLEANUP_MODES, _ZIP_MAX_MB_DEFAULT
@@ -257,6 +258,10 @@ class BaiduNetdiskPlugin(Star):
             _config_int(self.config, "cloud_cleanup_hour", -1, minimum=-1, maximum=23),
             self._cloud_cleanup_days,
         )
+
+        # 10) QQ 闪传兜底：独立开关 + 用哪个已连接的 QQ(OneBot) 机器人上传
+        self._flash_enabled = _config_bool(self.config, "flash_transfer_enabled", False)
+        self._flash_platform_id = str(cfg_get(self.config, "flash_qq_platform_id", "") or "").strip()
 
         return sorted(set(needs_reload))
 
@@ -1896,9 +1901,10 @@ class BaiduNetdiskPlugin(Star):
         return False
 
     def _get_max_mb(self) -> int:
-        # 0 = 不限制（与 _conf_schema.json 的默认值一致）；official 模式下硬限 200MB（发了也发不了）
+        # 0 = 不限制（与 _conf_schema.json 的默认值一致）。official 模式原生硬限 200MB；
+        # 但打开闪传兜底后大文件可以改走 QQ 闪传，此时不再按 200MB 拦截下载
         cap = _config_int(self.config, "max_file_size", 0, minimum=0)
-        if self._get_send_mode() == "official":
+        if self._get_send_mode() == "official" and not getattr(self, "_flash_enabled", False):
             cap = min(cap, FLASH_TASK_LIMIT_MB) if cap > 0 else FLASH_TASK_LIMIT_MB
         return cap
 
@@ -2059,92 +2065,96 @@ class BaiduNetdiskPlugin(Star):
         except Exception as e:
             logger.warning(f"[baidu_netdisk] ⚠️ 发送提示失败: {e}；内容: {text}")
 
-    async def _send_direct_with_fallback(self, event: AstrMessageEvent, file_path: str, name: str,
-                                         share_url: str, msg: str, sep: str = "，",
-                                         ok_log: str = "", fail_log: str = "文件发送失败") -> str:
-        """直接发送文件，返回 _SEND_OK / _SEND_TIMEOUT / _SEND_FAILED。
+    async def _try_adapter_send(self, event: AstrMessageEvent, file_path: str, name: str,
+                                tag: str) -> str:
+        """经当前平台的适配器直接发文件，返回三态；不发送任何降级文案（统一由 _send_file 处理）。
 
-        只有真失败才回发降级文案（含分享链接）。平台等待超时单独成一态：只回发「还在上传、
-        稍后送达」的说明，既不报失败、也不让调用方再补一句「未发送成功」——大文件多半随后
-        就送到，报失败会诱导用户重发而把同一份文件再传一遍（判据见 _is_send_timeout_error）。
-
-        sep 是降级文案与分享链接之间的标点：各平台历史文案不同，逐字保留。
-        ok_log / fail_log 同理：各平台原有的排查关键字（哪个通道发的、失败在哪一步）
-        不能因为合并成一个函数就丢掉，默认值只给本就没有专属日志的调用点用。"""
+        平台等待超时单独成一态：只说明「还在上传、稍后送达」，既不报失败、也不让调用方
+        再补一句「未发送成功」——大文件多半随后就送到，报失败会诱导用户重发而把同一份
+        大文件再传一遍（判据见 _is_send_timeout_error）。tag 只用于日志，保留排查线索。"""
         try:
             await event.send(MessageChain(chain=[File(name=name, file=file_path)]))
-            if ok_log:
-                logger.info(f"[baidu_netdisk] {ok_log}")
+            logger.info(f"[baidu_netdisk] {tag}: direct send success")
             return _SEND_OK
         except Exception as e:
             if _is_send_timeout_error(e):
-                logger.warning(f"[baidu_netdisk] ⏳ {fail_log}（平台等待超时，文件可能仍在送达）: {e}")
-                pending = (f"⏳ 文件 {name} 上传中：平台单次等待上限（约 3 分钟）已到，"
-                           "文件通常仍在继续上传并会稍后送达（不是发送失败，请勿重复发送）")
-                if share_url:
-                    pending = f"{pending}{sep}若长时间未收到，也可自行下载: {share_url}"
-                await self._send_notice(event, pending)
+                logger.warning(f"[baidu_netdisk] ⏳ {tag}（平台等待超时，文件可能仍在送达）: {e}")
                 return _SEND_TIMEOUT
-            logger.warning(f"[baidu_netdisk] ⚠️ {fail_log}: {e}")
+            logger.warning(f"[baidu_netdisk] ⚠️ {tag} 失败: {e}")
+            return _SEND_FAILED
+
+    def _send_timeout_text(self, name: str, share_url: str) -> str:
+        text = (f"⏳ 文件 {name} 上传中：平台单次等待上限（约 3 分钟）已到，"
+                "文件通常仍在继续上传并会稍后送达（不是发送失败，请勿重复发送）")
+        if share_url:
+            text = f"{text}，若长时间未收到，也可自行下载: {share_url}"
+        return text
+
+    async def _send_file(self, event: AstrMessageEvent, dl: dict, share_url: str = "") -> str:
+        """发送单个文件：所有平台都先走原生发送，发不出去且闪传开关打开时改用 QQ 闪传链接。
+
+        返回 _SEND_OK / _SEND_TIMEOUT / _SEND_FAILED。official（QQ 官方）超 200MB 无法
+        原生发送时直接尝试闪传；闪传也失败才回到「文件发送失败 + 原分享链接」的旧降级文案。"""
+        file_path = dl["path"]
+        file_size = int(dl.get("size") or 0)
+        size_mb = file_size / (1024 * 1024)
+        name = dl["name"]
+        logger.info(f"[baidu_netdisk] _send_file: name={name}, size={size_mb:.1f}MB, "
+                    f"share_url={share_url[:50] if share_url else 'None'}")
+
+        platform = getattr(event.platform_meta, "name", "") if event.platform_meta else ""
+        official = self._is_official_target(event) or self._get_send_mode() == "official"
+        tag = f"send file[{platform or 'unknown'}]"
+        logger.info(f"[baidu_netdisk] _send_file: platform={platform}, official={official}, "
+                    f"flash={'on' if self._flash_enabled else 'off'}")
+
+        result = _SEND_FAILED
+        if official and size_mb > FLASH_TASK_LIMIT_MB:
+            # QQ 官方 API 硬限 200MB，原生发不出去——直接留给下面的闪传兜底
+            logger.info(f"[baidu_netdisk] _send_file: official 文件超过 {FLASH_TASK_LIMIT_MB}MB，跳过原生发送")
+        else:
+            result = await self._try_adapter_send(event, file_path, name, tag)
+            if result == _SEND_OK:
+                return _SEND_OK
+            if result == _SEND_TIMEOUT:
+                await self._send_notice(event, self._send_timeout_text(name, share_url))
+                return _SEND_TIMEOUT
+
+        # 原生发不出去（含 official 大文件）：闪传开关打开时先试 QQ 闪传分享链接
+        if self._flash_enabled and await self._try_flash_send(event, dl):
+            return _SEND_OK
+
+        if official and size_mb > FLASH_TASK_LIMIT_MB:
+            msg, sep = "⚠️ 文件超过200MB，QQ官方API暂不支持大文件上传", "，"
+        else:
+            msg = f"⚠️ 文件 {size_mb:.1f}MB 发送失败"
+            sep = "。" if platform == "aiocqhttp" else "，"
         if share_url:
             msg = f"{msg}{sep}请自行下载: {share_url}"
         await self._send_notice(event, msg)
         return _SEND_FAILED
 
-    async def _send_file(self, event: AstrMessageEvent, dl: dict, share_url: str = "") -> str:
-        """根据平台类型和文件大小选择发送方式；返回 _SEND_OK / _SEND_TIMEOUT / _SEND_FAILED。"""
-        file_path = dl["path"]
-        file_size = dl["size"]
-        size_mb = file_size / (1024 * 1024)
-        name = dl["name"]
-        logger.info(f"[baidu_netdisk] _send_file: name={name}, size={size_mb:.1f}MB, share_url={share_url[:50] if share_url else 'None'}")
+    async def _try_flash_send(self, event: AstrMessageEvent, dl: dict) -> bool:
+        """用配置的 QQ 机器人把文件上传为闪传并发送分享链接；成功返回 True。
 
-        # 自动检测平台，优先于配置
-        platform = getattr(event.platform_meta, "name", "") if event.platform_meta else ""
-        logger.info(f"[baidu_netdisk] _send_file: platform={platform}")
-        if self._is_official_target(event):
-            logger.info(f"[baidu_netdisk] _send_file: detected qq_official, using _send_official")
-            return await self._send_official(event, file_path, name, size_mb, share_url)
-
-        send_mode = self._get_send_mode()
-        logger.info(f"[baidu_netdisk] _send_file: send_mode={send_mode}")
-        if send_mode == "official":
-            return await self._send_official(event, file_path, name, size_mb, share_url)
-        elif send_mode == "other":
-            return await self._send_other(event, file_path, name, size_mb, share_url)
-        else:  # onebot 及默认
-            return await self._send_onebot(event, file_path, name, size_mb, share_url)
-
-    async def _send_onebot(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> str:
-        """OneBot / napcat 路径：直接发送文件，失败则发送链接"""
-        logger.info(f"[baidu_netdisk] _send_onebot: name={name}, size={size_mb:.1f}MB")
-        return await self._send_direct_with_fallback(
-            event, file_path, name, share_url, f"⚠️ 文件 {size_mb:.1f}MB 发送失败", sep="。",
-            ok_log="_send_onebot: direct send success",
-            fail_log="_send_onebot: direct send failed")
-
-    async def _send_other(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> str:
-        """其他平台路径：直接发送文件，失败则发送链接"""
-        return await self._send_direct_with_fallback(
-            event, file_path, name, share_url, "⚠️ 文件发送失败",
-            fail_log="send file failed")
-
-    async def _send_official(self, event: AstrMessageEvent, file_path: str, name: str, size_mb: float, share_url: str = "") -> str:
-        """QQ官方机器人路径：<=200MB 走官方API上传，>200MB 只能返回链接"""
-        logger.info(f"[baidu_netdisk] _send_official: name={name}, size={size_mb:.1f}MB, limit={FLASH_TASK_LIMIT_MB}MB")
-        if size_mb <= FLASH_TASK_LIMIT_MB:
-            logger.info(f"[baidu_netdisk] _send_official: file <= limit, sending directly")
-            # 上传失败同样回发降级提示：不回发用户就只看到「已下载」却拿不到任何文件
-            return await self._send_direct_with_fallback(
-                event, file_path, name, share_url, "⚠️ 文件发送失败",
-                fail_log="_send_official: send failed")
-
-        logger.info(f"[baidu_netdisk] _send_official: file > limit, returning link")
-        msg = "⚠️ 文件超过200MB，QQ官方API暂不支持大文件上传"
-        if share_url:
-            msg += f"，请自行下载: {share_url}"
-        await self._send_notice(event, msg)
-        return _SEND_FAILED
+        闪传链接由 QQ 侧生成（形如 https://qfile.qq.com/q/xxxx），发到当前平台即可；
+        任何一步失败都只记日志并返回 False，由调用方回退到原分享链接/本地清单。"""
+        name = str(dl.get("name") or "")
+        path = str(dl.get("path") or "")
+        logger.info(f"[baidu_netdisk] flash: 尝试闪传 name={name}, "
+                    f"platform={self._flash_platform_id or 'auto'}")
+        result = await upload_via_flash(self.context, self._flash_platform_id, [path], name)
+        error = str(result.get("error") or "")
+        if error:
+            logger.warning(f"[baidu_netdisk] ⚠️ 闪传失败，退回原发送方式: {error}")
+            return False
+        url = str(result.get("url") or "").strip()
+        if not url:
+            logger.warning("[baidu_netdisk] ⚠️ 闪传成功但没有分享链接，退回原发送方式")
+            return False
+        size_text = _format_size(str(int(dl.get("size") or 0)))
+        await self._send_notice(event, f"📎 {name}（{size_text}）已通过 QQ 闪传上传，下载链接：{url}")
+        return True
 
     async def _send_folder(self, event: AstrMessageEvent, dl: dict, share_url: str = "",
                            label: str = "", notify: bool = True) -> str:
@@ -2185,7 +2195,12 @@ class BaiduNetdiskPlugin(Star):
         platform = getattr(event.platform_meta, "name", "") if event.platform_meta else ""
         is_official = "qq_official" in platform or self._get_send_mode() == "official"
         size_text = _format_size(str(total_bytes))
-        if is_official and total_bytes > FLASH_TASK_LIMIT_MB * 1024 * 1024:
+        # 闪传开关打开时不提前拦截：照常打包，交给 _send_file 在 official 超限时走闪传
+        if (
+            is_official
+            and total_bytes > FLASH_TASK_LIMIT_MB * 1024 * 1024
+            and not self._flash_enabled
+        ):
             return await self._folder_fallback(
                 event, dl, f"⚠️ 文件夹约 {size_text}，超过 QQ 官方 {FLASH_TASK_LIMIT_MB}MB 限制，未打包发送", subject, notify)
         zip_max_mb = self._get_zip_max_mb()

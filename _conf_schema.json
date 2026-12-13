@@ -69,7 +69,7 @@
       "send_mode": {
         "type": "string",
         "description": "发送模式",
-        "hint": "onebot: napcat/SnowLuma等OneBot框架，大文件走闪传; official: QQ官方API; other: 其他平台，直接发送文件",
+        "hint": "onebot: napcat/SnowLuma等OneBot框架; official: QQ官方API; other: 其他平台，直接发送文件。与「QQ 闪传兜底」无关，闪传由独立开关控制",
         "options": [
           "onebot",
           "official",
@@ -81,6 +81,18 @@
           "其他平台"
         ],
         "default": "onebot"
+      },
+      "flash_transfer_enabled": {
+        "type": "bool",
+        "description": "启用 QQ 闪传兜底",
+        "hint": "开启后，文件用当前平台的原生方式发不出去（含 QQ 官方超 200MB）时，改用 QQ 闪传上传并发送分享链接；需在下一项配置一个已连接的 QQ(OneBot) 机器人。闪传是 NapCat / SnowLuma 的扩展能力。",
+        "default": false
+      },
+      "flash_qq_platform_id": {
+        "type": "string",
+        "description": "闪传使用的 QQ 机器人",
+        "hint": "填 AstrBot 平台配置里的 QQ(OneBot / aiocqhttp) 平台实例 ID；留空则自动使用第一个已连接的 QQ 机器人。该机器人需在支持闪传的协议端（NapCat / SnowLuma 等）登录，闪传链接才会带 qfile.qq.com 分享地址。",
+        "default": ""
       },
       "zip_max_size": {
         "type": "int",

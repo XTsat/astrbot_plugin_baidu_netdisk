@@ -43,6 +43,13 @@ VIEW_TEMP_CLEANUP_MODES = ("after", "scheduled", "keep")  # 分享下载临时�
 
 FLASH_TASK_LIMIT_MB = 200
 
+# QQ 闪传文件集有效期（秒），默认 14 天；与 NapCat / SnowLuma 的 create_flash_task 默认值一致
+_FLASH_VALIDITY_SECONDS_DEFAULT = 1209600
+
+# 闪传上传动作的等待上限：create_flash_task 返回 fileSetId 与分享链接通常很快，但大文件
+# 上传时协议端可能较慢；超时只退回原发送方式，不能让整条发送链路无限挂起
+_FLASH_ACTION_TIMEOUT = 300.0
+
 _ZIP_MAX_MB_DEFAULT = 10240  # 文件夹打包上限默认值（MB，10GB 对应 QQ 闪传大文件通道）；可在配置中修改，0=不限制
 
 _SEND_FILES_THRESHOLD_DEFAULT = 3  # 文件夹内文件数 ≤ 此值时逐个发送（原始文件更易命中秒传），超过则打包 zip

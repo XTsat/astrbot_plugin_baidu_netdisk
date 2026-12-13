@@ -31,7 +31,8 @@
 - **网盘容量**：「我的网盘」页面显示账号已用 / 总容量与剩余空间，按当前账号实时读取
 - **视图登录 / 退出**：右上角提供登录与退出按钮；未登录时可直接在页面显示二维码扫码登录百度网盘（需 Dashboard 管理权限）
 - **大小与超时控制**：可配置最大下载大小与下载超时
-- **多平台适配**：napcat / SnowLuma（OneBot）、QQ 官方机器人、其他平台三种发送模式，大文件自动闪传
+- **不限制聊天平台**：除 QQ（napcat / SnowLuma、QQ 官方机器人）外，Telegram、Discord、微信等也照常下载并发送文件
+- **QQ 闪传兜底**：文件用当前平台发不出去时（含 QQ 官方超 200MB），可由一个已连接的 QQ 机器人改用 QQ 闪传上传，并把 `qfile.qq.com` 分享链接发回当前平台；独立开关，默认关闭
 - **自动清理**：下载完成后自动删除网盘转存文件；可配置定时清理本地下载文件
 - **一键登录**：主推扫码登录，无需密码、不怕泄露
 - **自动安装工具**：首次登录或使用下载命令时自动安装 BaiduPCS-Go，无需手动操作；GitHub 不通时自动挑选可用的加速镜像
@@ -114,7 +115,9 @@
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |--------|------|--------|------|
-| 发送模式（`send_mode`） | string | onebot | onebot：napcat/SnowLuma；official：QQ 官方；other：其他平台 |
+| 发送模式（`send_mode`） | string | onebot | onebot：napcat/SnowLuma；official：QQ 官方；other：其他平台（只决定原生发送方式，与闪传兜底无关） |
+| 启用 QQ 闪传兜底（`flash_transfer_enabled`） | bool | false | 开启后，文件用当前平台发不出去（含 QQ 官方超 200MB）时，改用 QQ 闪传上传并发送分享链接；需配置一个已连接的 QQ(OneBot) 机器人 |
+| 闪传使用的 QQ 机器人（`flash_qq_platform_id`） | string | 空 | 填 AstrBot 平台配置里的 QQ(OneBot / aiocqhttp) 平台实例 ID；留空则自动使用第一个已连接的 QQ 机器人 |
 
 <details>
 <summary>打包、发送与进度（5 项）</summary>
@@ -133,12 +136,13 @@
 
 | 模式 | `send_mode` 值 | ≤200MB | >200MB |
 |------|---------------|--------|--------|
-| napcat / SnowLuma（OneBot） | onebot | 直接发送文件 | 走闪传 |
-| QQ 官方机器人 | official | 走官方 API 上传 | 返回链接提示 |
-| 其他平台 | other | 直接发送文件 | 直接发送文件（失败则返回链接） |
+| napcat / SnowLuma（OneBot） | onebot | 直接发送文件 | 由协议端处理（多为闪传） |
+| QQ 官方机器人 | official | 走官方 API 上传 | 返回链接提示（开启闪传兜底时改发闪传链接） |
+| 其他平台 | other | 直接发送文件 | 直接发送文件（失败则返回链接；开启闪传兜底时发闪传链接） |
 
 - `max_file_size` 决定「是否下载」，`send_mode` 决定「怎么发」；official 模式超 200MB 时不会上传，直接返回原分享链接（文件已下载到本地，可从本地路径自取）
 - `send_mode` 未配置时根据当前平台自动选择 onebot 或 official
+- 以上是「原生发送」；`flash_transfer_enabled` 打开且配置了 QQ 机器人后，任何平台原生发不出去都会改用 QQ 闪传分享链接
 
 ### 数据
 
@@ -215,6 +219,7 @@
 - napcat 闪传存在已知 BUG（Issue #2015），大文件闪传可能失败并降级为返回链接
 - 1GB 级大文件上传可能超过平台单次等待上限（约 3 分钟）：此时机器人会提示「上传中，稍后送达」，文件通常仍会送到，**不要重复发送**（重发会让同一份大文件再传一遍）
 - QQ 官方机器人模式超 200MB 会在下载前直接拦截并返回链接
+- **QQ 闪传兜底**：开启「启用 QQ 闪传兜底」后，需要一个已连接、且在 NapCat / SnowLuma 等支持闪传的协议端登录的 QQ 机器人；闪传链接由 QQ 生成（形如 `https://qfile.qq.com/q/xxxx`，默认有效期 14 天），在别的平台打开即可下载。没有可用 QQ 机器人时会自动退回原分享链接 / 本地清单，不影响下载
 - **Docker 部署**：登录凭证固定存放在**插件数据目录**（`data/plugin_data/astrbot_plugin_baidu_netdisk/` 下的 `pcs_config.json`），随 AstrBot 的 data 卷一起持久化，重建容器 / 升级插件都不会丢登录态；从旧版本升级时插件会自动把原有位置的凭证迁移过去一次，无需重新登录。凭证位置不再受系统用户目录或 `BAIDUPCS_GO_CONFIG_DIR` 环境变量影响
 
 ### 项目信息
